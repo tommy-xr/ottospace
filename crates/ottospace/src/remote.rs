@@ -169,14 +169,16 @@ impl Listener {
         let Some(home) = config::get().home.as_deref() else { return };
         match self.start(home, wanted.clone()) {
             Ok(running) => {
-                // Never the token or a request's path: the addresses alone.
-                let addrs: Vec<String> = running.server.addrs().iter().map(ToString::to_string).collect();
-                event_log::event("remote_listening", json!({ "addrs": addrs, "control": wanted.control }));
+                let (addresses, port) = (running.server.addrs().len(), remote.port());
+                event_log::event(
+                    "remote_listening",
+                    json!({ "addresses": addresses, "port": port, "control": wanted.control }),
+                );
                 (self.running, self.failed) = (Some(running), None);
             }
             Err(err) => {
                 eprintln!("remote: not listening: {err}");
-                event_log::event("remote_failed", json!({ "error": err.to_string() }));
+                event_log::event("remote_failed", json!({ "error": format!("{:?}", err.kind()) }));
                 self.failed = Some(wanted);
             }
         }

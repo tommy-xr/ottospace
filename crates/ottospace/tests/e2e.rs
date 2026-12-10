@@ -3165,6 +3165,84 @@ fn the_tasks_section_lists_what_needs_you_then_what_runs_then_what_waits() {
     assert_eq!((&state["state"]["active"], state["mode"].as_str()), (&json!(1), Some("compose")));
 }
 
+/// Remote devices (`remote` flag): with it on, a device that holds the token reads the tasks, a
+/// task's workspace and its terminal's screen, types into that terminal, and waits for changes;
+/// one without the token is told nothing is there.
+#[test]
+#[ignore = "opens a window; run with `cargo e2e`"]
+fn a_remote_device_reads_tasks_and_types_into_a_tasks_terminal() {
+    use ottospace_remote::client::Client;
+    use std::os::unix::fs::PermissionsExt;
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let settings =
+        json!({"restore_layout": false, "features": {"remote": true}, "remote": {"port": port, "control": true}});
+    let home = user_folder("remote", &settings.to_string());
+    let otto = Otto::launch_with("remote", &[("OTTOSPACE_HOME", home.to_str().unwrap())]);
+    otto.call(json!({"cmd": "task_add", "title": "fix the login", "state": "needs_you"}));
+    otto.call(json!({"cmd": "task_open", "id": 1}));
+    let split = otto.call(json!({"cmd": "split", "axis": "right"}));
+    let pane = split["state"]["focused"].as_u64().unwrap();
+    let token_file = home.join("remote/token");
+    let token = otto.wait_for("the token", |_| std::fs::read_to_string(&token_file).ok());
+    assert_eq!(std::fs::metadata(&token_file).unwrap().permissions().mode() & 0o777, 0o600);
+    let device = Client::new(&format!("http://127.0.0.1:{port}/v1/{}/", token.trim())).unwrap();
+    let get = |path: &str| device.get(path).unwrap();
+
+    let (status, machine) = get("machine");
+    assert_eq!((status, &machine["grants"]["control"], &machine["protocol"]), (200, &json!(true), &json!("dev-1")));
+    let (_, tasks) = get("tasks");
+    assert_eq!(tasks["tasks"][0]["title"], "fix the login", "{tasks}");
+    let (_, workspace) = get("tasks/1/workspace");
+    let tabs: Vec<Value> =
+        workspace["panes"].as_array().unwrap().iter().flat_map(|p| p["tabs"].as_array().unwrap().clone()).collect();
+    let tab = tabs.iter().find(|tab| tab["id"] == pane).unwrap_or_else(|| panic!("{workspace}"));
+    assert_eq!(tab["kind"], "terminal");
+    assert!(tab["screen"]["cols"].as_u64() > Some(0), "{tab}");
+
+    // Typed by the device, it runs; the screen shows it, and the change feed moved.
+    let seq = get("changes?since=0").1["seq"].as_u64().unwrap();
+    let typed = device.post(&format!("terminals/{pane}/input"), &json!({"text": "echo remote-$((6*7))\r"})).unwrap();
+    assert_eq!(typed.0, 200, "{typed:?}");
+    otto.call(json!({"cmd": "wait", "pane": pane, "pattern": "^remote-42$", "timeout_ms": 40000}));
+    let (_, changes) = get(&format!("changes?since={seq}&wait=10000"));
+    let topics = changes["changed"].as_array().unwrap();
+    assert!(topics.contains(&json!(format!("terminal/{pane}"))), "{changes}");
+    let (_, screen) = get(&format!("terminals/{pane}"));
+    let text: String = screen["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|row| row.as_array().unwrap().clone())
+        .filter_map(|run| run["text"].as_str().map(str::to_string))
+        .collect();
+    assert!(text.contains("remote-42"), "{screen}");
+
+    // Over the socket: typed there, the screen is pushed.
+    let mut events = device.events().unwrap();
+    events.set_timeout(Some(Duration::from_secs(20))).unwrap();
+    assert_eq!(events.receive().unwrap()["type"], "hello");
+    events.send(&json!({"op": "input", "id": 1, "pane": pane, "text": "echo socket-$((6*7))\r"})).unwrap();
+    let pushed = |message: &Value| {
+        let rows = message["screen"]["lines"].as_array().into_iter().flatten().flat_map(|row| row.as_array()).flatten();
+        message["type"] == "terminal" && rows.filter_map(|run| run["text"].as_str()).any(|t| t.contains("socket-42"))
+    };
+    let (mut replied, mut seen) = (false, false);
+    while !(replied && seen) {
+        let message = events.receive().unwrap();
+        replied |= message["type"] == "reply" && message["status"] == 200;
+        seen |= pushed(&message);
+    }
+
+    // No such card: 409, never a dispatch. A pane that is no task's terminal: 404.
+    assert_eq!(device.post("cards/1/answer", &json!({"ticket": 1, "answers": [[0]]})).unwrap().0, 409);
+    assert_eq!(device.post("terminals/999/input", &json!({"text": "x"})).unwrap().0, 404);
+    // Without the token: nothing there.
+    let stranger = Client::new(&format!("http://127.0.0.1:{port}/v1/{}/", "0".repeat(64))).unwrap();
+    assert_eq!(stranger.get("tasks").unwrap().0, 404);
+    drop(otto);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// A done task's row offers Clear alone: the user's click takes it off the list and Undo puts it
 /// back; a client's is refused. Each heading's fold mark, name and count share one middle.
 #[test]
