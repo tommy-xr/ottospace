@@ -124,7 +124,7 @@ impl Chat {
         }
     }
 
-    fn new(subject: Subject) -> Self {
+    pub(super) fn new(subject: Subject) -> Self {
         let (transcript, draft) = (Transcript::default(), Field::lines(MAX_DRAFT));
         let (queued, btw, added, asked) = (None, None, None, None);
         let (held, images) = (false, Vec::new());
@@ -1337,7 +1337,7 @@ impl Model {
 
     /// The task follows its native agent: running while a turn runs or a background task it
     /// started does (it goes on when that ends), needs you while a request waits or once both are over.
-    fn chat_state(&mut self, subject: &Subject) {
+    pub(super) fn chat_state(&mut self, subject: &Subject) {
         let (Some(task), Some(chat)) = (subject.task(), self.chat(subject)) else { return };
         // Done or put away by the user: what its stopping agent says last moves it nowhere. A
         // snoozed one's agent goes on: its state is news.

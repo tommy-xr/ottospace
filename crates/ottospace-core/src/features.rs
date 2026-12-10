@@ -41,10 +41,11 @@ pub enum Feature {
     WebConversation,
     Changes,
     DiffComments,
+    Remote,
 }
 
 /// Every flag, in the order the docs and the palette list them.
-pub const ALL: [Feature; 12] = [
+pub const ALL: [Feature; 13] = [
     Feature::Routines,
     Feature::PlaceBox,
     Feature::AxMode,
@@ -57,6 +58,7 @@ pub const ALL: [Feature; 12] = [
     Feature::WebConversation,
     Feature::Changes,
     Feature::DiffComments,
+    Feature::Remote,
 ];
 
 /// Flags whose feature is stable now or removed (`REMOVED`): a setting of one is ignored, with a warning.
@@ -107,6 +109,7 @@ impl Feature {
             Feature::WebConversation => "web_conversation",
             Feature::Changes => "changes",
             Feature::DiffComments => "diff_comments",
+            Feature::Remote => "remote",
         }
     }
 
@@ -121,7 +124,8 @@ impl Feature {
             | Feature::SuggestedReply
             | Feature::WebConversation
             | Feature::Changes
-            | Feature::DiffComments => Stage::Experimental,
+            | Feature::DiffComments
+            | Feature::Remote => Stage::Experimental,
             Feature::PlaceBox | Feature::PaneTabs => Stage::Preview,
         }
     }
@@ -146,6 +150,7 @@ impl Feature {
             Feature::WebConversation => "Conversation in a web view",
             Feature::Changes => "Changes",
             Feature::DiffComments => "Diff comments",
+            Feature::Remote => "Remote devices (dev transport)",
         }
     }
 
@@ -193,6 +198,9 @@ impl Feature {
             Feature::DiffComments => {
                 "Comments on a diff's lines: V selects them in a diff or file viewer and moves extend it, c writes a comment, ]n and [n go between them, dc deletes one; the tray sends the workspace's to its agent as one message"
             }
+            Feature::Remote => {
+                "A device on your network (a headset's app) reads your tasks, their workspaces, cards and conversations, and answers cards, over plain HTTP and WebSocket with a token (`ottospace remote` prints it). On loopback and the interfaces remote.interfaces names; remote.control lets it type into terminals. No encryption: for your own network or a tailnet"
+            }
         }
     }
 
@@ -215,6 +223,7 @@ impl Feature {
             Feature::WebConversation => "feature off: web_conversation",
             Feature::Changes => "feature off: changes",
             Feature::DiffComments => "feature off: diff_comments",
+            Feature::Remote => "feature off: remote",
         }
     }
 }

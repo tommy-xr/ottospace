@@ -2184,6 +2184,13 @@ const MAKERS: &[Make] = &[
     |g| Action::TalkAnswer { allow: g.rng.coin(), ticket: g.card() },
     |g| Action::TalkExpand { ticket: g.card() },
     |g| Action::TalkAsk { ticket: g.card(), act: g.ask_act() },
+    // A device's answer: to the card Decisions would show, or a stray one; picks in range or not.
+    |g| {
+        let (task, ticket) = g.decision();
+        let answers = (0..g.rng.below(3)).map(|_| (0..g.rng.below(3)).map(|_| g.rng.below(4)).collect()).collect();
+        Action::RemoteAnswer { task, ticket, answers }
+    },
+    |g| Action::RemoteInput { pane: g.pane(), text: g.rng.pick(&["ls\r", "\u{3}", ""]).to_string() },
     // Decisions: open, and keys on the card it shows (else a stray one).
     |_| Action::DecisionsOpen,
     |g| {
@@ -2866,7 +2873,9 @@ fn random(rng: &mut Rng, m: &Model) -> Envelope {
         }
         _ => rng.pick(MAKERS)(&mut Gen { rng, m }),
     };
-    action.sent_by(rng.pick(&[Origin::User, Origin::User, Origin::Socket, Origin::System]))
+    // A device: read and answer, with or without control.
+    let device = |control| Origin::Remote(crate::model::remote::Grants { read: true, answer: true, control });
+    action.sent_by(rng.pick(&[Origin::User, Origin::User, Origin::Socket, Origin::System, device(false), device(true)]))
 }
 
 macro_rules! ensure {
@@ -5816,7 +5825,7 @@ impl Run {
             Origin::System => {
                 held.iter().flat_map(|(_, panes)| panes).any(|(pane, _)| !was.iter().any(|(p, _)| p == pane))
             }
-            Origin::User => false,
+            Origin::User | Origin::Remote(_) => false,
         };
         ensure!(!changed, "{origin:?}'s {action:?} changed a closing workspace: {closing_was:?} to {held:?}");
         // Nobody but the user moves what the user types to: not the chat (its agent may end), not
@@ -6585,6 +6594,14 @@ impl Run {
                     ensure!((closed || card) && terminal, "{origin:?}'s {action:?} typed into {pane}");
                 }
                 // A command goes in, and the answer is kept, only by the user's key on the card.
+                // Typed by a device with `control` alone, into a terminal of a task's workspace.
+                Effect::RemoteInput { pane, .. } => {
+                    let control = matches!(origin, Origin::Remote(grants) if grants.control);
+                    ensure!(
+                        control && m.remote_terminals().contains(pane),
+                        "{origin:?}'s {action:?} typed into {pane}"
+                    );
+                }
                 Effect::TypeCommand { pane, .. } => {
                     let user = matches!(action, Action::DictateCardKey { enter: true }) && origin == Origin::User;
                     ensure!(user && m.pane(*pane).is_some(), "{origin:?}'s {action:?} typed a command into {pane}");

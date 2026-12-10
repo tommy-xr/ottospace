@@ -247,7 +247,7 @@ impl Confirm {
             ("q", Origin::User) if cmd => Some(Action::QuitConfirm),
             ("escape", _) if plain => Some(Action::QuitCancel),
             (_, Origin::User) => Some(Action::QuitCancel),
-            (_, Origin::Socket | Origin::System) => None,
+            (_, Origin::Socket | Origin::System | Origin::Remote(_)) => None,
         }
     }
 
@@ -2260,6 +2260,18 @@ pub enum Action {
     },
     /// Zoomed out: Tidy, every tile back on the grid (T, its button).
     ZoomTidy,
+    /// A remote device's answers to task `task`'s question card `ticket`: each question's options
+    /// picked, by index (`remote::chosen`). Only a device with `answer`.
+    RemoteAnswer {
+        task: TaskId,
+        ticket: u64,
+        answers: Vec<Vec<usize>>,
+    },
+    /// A remote device types `text` into terminal `pane`, as keys. Only a device with `control`.
+    RemoteInput {
+        pane: PaneId,
+        text: String,
+    },
     /// A key or click on the shown question card (`ask::Act`), `ticket` as in `TalkAnswer`: a
     /// move, a pick, ↵ (the answers go) or Esc (declined). Only the user's.
     TalkAsk {
@@ -3014,6 +3026,8 @@ pub enum Origin {
     Socket,
     /// Nobody's move: a timer, a shell that exited, a list read again, an app that came forward.
     System,
+    /// A device on the network (`remote` flag, `remote::refusal`): only what its grants name.
+    Remote(remote::Grants),
 }
 
 /// An action and who sent it: what `Model::update` takes.
@@ -3454,6 +3468,8 @@ impl Action {
             | Action::RowMenuChoose { .. }
             | Action::RowMenuClose
             | Action::WorkbookUndo
+            | Action::RemoteAnswer { .. }
+            | Action::RemoteInput { .. }
             | Action::QuickPill { .. } => false,
             | Action::SetAgents { .. }
             | Action::ComposeEnter
@@ -3701,6 +3717,7 @@ impl Action {
     /// one must say. What only loads data (marks, pins, the Dock) is of none: it is kept.
     pub fn feature(&self) -> Option<Feature> {
         match self {
+            Action::RemoteAnswer { .. } | Action::RemoteInput { .. } => Some(Feature::Remote),
             Action::PaneTabNew | Action::PaneTabStep { .. } | Action::PaneTabAt { .. } => {
                 Some(Feature::PaneTabs)
             }
@@ -4855,6 +4872,11 @@ pub enum Effect {
         ticket: u64,
         answers: Vec<crate::ask::Chosen>,
     },
+    /// Write a remote device's `text` to terminal `pane`, as typed (`Action::RemoteInput`).
+    RemoteInput {
+        pane: PaneId,
+        text: String,
+    },
     /// The user's side question to a native agent (`btw`): answered beside its conversation.
     AgentSideQuestion {
         task: Subject,
@@ -4953,6 +4975,7 @@ mod filed;
 pub mod focus;
 pub mod inspector_pane;
 pub mod rail;
+pub mod remote;
 pub mod spaces;
 pub mod stacks;
 mod tab_name;
@@ -5976,6 +5999,9 @@ impl Model {
         if let Action::CloseTabAsked { .. } = action {
             return self.refusal(&self.close_tab_asked(action.clone().sent_by(origin)).action, origin);
         }
+        if let Some(why) = remote::refusal(action, origin) {
+            return Some(why);
+        }
         let boxed = self.picker.is_some() || self.compose_keys();
         match action {
             _ if origin == Origin::User => None,
@@ -6818,7 +6844,13 @@ impl Model {
     }
 
     pub fn update(&mut self, sent: impl Into<Envelope>) -> Vec<Effect> {
-        let sent = self.done_new_task(self.close_tab_asked(self.space_click(self.app_wheel(sent.into()))));
+        let sent = sent.into();
+        // A remote device's action outside its grants, or a remote action from anyone else, is
+        // refused before anything reads it.
+        if remote::refusal(&sent.action, sent.origin).is_some() {
+            return Vec::new();
+        }
+        let sent = self.done_new_task(self.close_tab_asked(self.space_click(self.app_wheel(sent))));
         if let Some(go) = self.quit_go(&sent) {
             return go.into_iter().flat_map(|action| self.update(action.sent_by(Origin::User))).collect();
         }
@@ -7427,6 +7459,7 @@ impl Model {
 
     pub(crate) fn act(&mut self, action: Action, effects: &mut Vec<Effect>) {
         match action {
+            Action::RemoteAnswer { .. } | Action::RemoteInput { .. } => self.remote_act(action, effects),
             // An empty pane alone in its tab is the tab's empty state: ⌘D fills it, as a tab with
             // no pane (`empty::Surface::LonePane`).
             Action::Split { axis, kind }
@@ -14310,6 +14343,8 @@ mod tests {
         Action::ZoomPlace { .. },
         Action::ZoomTidy,
         Action::TalkAsk { .. },
+        Action::RemoteAnswer { .. },
+        Action::RemoteInput { .. },
         Action::TalkDenyNote,
         Action::TalkEscape,
         Action::TalkInterrupt,

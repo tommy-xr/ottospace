@@ -1,0 +1,547 @@
+//! Remote devices' dev transport (`remote` flag; `docs/ai/remote-devices/plan.md`, "Dev
+//! transport"): what a device on the network may do, and the plain views it reads. Pure: the
+//! shell serves them and passes each device's request in as `Origin::Remote`.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use serde::Serialize;
+
+use super::{Action, Effect, Kind, Model, Origin, Owner, PaneId};
+use crate::talk::Subject;
+use crate::tasks::{Group, State, TaskId};
+use crate::transcript::{self, Call, Entry, Notice};
+
+/// What a device may do. `read`: the views below; `answer`: a question card; `control`: type
+/// into a terminal (as strong as a shell as the user).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Grants {
+    pub read: bool,
+    pub answer: bool,
+    pub control: bool,
+}
+
+/// Why a device's other action is refused.
+pub const REFUSED: &str = "a remote device may only read, answer a question card, or type in a terminal with control";
+/// Why a remote action from the user, a client or a timer is refused.
+pub const REMOTES_ALONE: &str = "only a remote device sends a remote action";
+
+/// A device sends only the remote actions its grants name; nobody else sends them.
+pub fn refusal(action: &Action, origin: Origin) -> Option<&'static str> {
+    let remote = matches!(action, Action::RemoteAnswer { .. } | Action::RemoteInput { .. });
+    match origin {
+        Origin::Remote(grants) => match action {
+            Action::RemoteAnswer { .. } if grants.answer => None,
+            Action::RemoteInput { .. } if grants.control => None,
+            _ => Some(REFUSED),
+        },
+        _ if remote => Some(REMOTES_ALONE),
+        _ => None,
+    }
+}
+
+/// Why a device's answer or input does nothing, as the transport says it (404, 409, 422).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// No such task, card or terminal.
+    NotFound,
+    /// The card is no longer the one asked: answered, withdrawn, or another first.
+    Stale,
+    /// The answers do not fit the card's questions.
+    Invalid,
+}
+
+/// A task as a device lists it: the inbox's row.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TaskRow {
+    pub id: TaskId,
+    pub title: String,
+    pub group: Group,
+    pub state: State,
+    pub priority: u8,
+    pub project: Option<String>,
+    pub repo: Option<String>,
+    /// Its `@agent` tag, as typed.
+    pub agent: Option<String>,
+    /// `claude`, `codex`: who runs or would run it.
+    pub runner: Option<String>,
+    /// What its native agent does now: the call it waits on, `Working`, or null while no turn runs.
+    pub doing: Option<String>,
+    /// The ticket of the question card it waits on, if one.
+    pub card: Option<u64>,
+}
+
+/// A question card, with its questions: what a device answers.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Card {
+    pub task: TaskId,
+    pub ticket: u64,
+    /// Its task's title.
+    pub title: String,
+    pub since: u64,
+    pub questions: Vec<Question>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Question {
+    pub header: String,
+    pub question: String,
+    /// Several options may be picked.
+    pub multi: bool,
+    pub options: Vec<Choice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Choice {
+    pub label: String,
+    pub description: String,
+}
+
+/// A task's conversation, as its drawer folds it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Conversation {
+    pub task: TaskId,
+    /// It runs in ottospace's native view: else it runs in a terminal and has no entries here.
+    pub native: bool,
+    /// Its process runs.
+    pub live: bool,
+    pub doing: Option<String>,
+    pub entries: Vec<Line>,
+}
+
+/// One row of a conversation. A run of calls is one `tools` row, as the drawer groups them.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Line {
+    User { text: String },
+    Assistant { text: String, streaming: bool },
+    Tool { tool: String, label: String, state: &'static str },
+    Tools { title: Option<String>, calls: usize, running: usize, failed: usize },
+    Note { text: String },
+    Notice { notice: Notice },
+}
+
+/// A task's workspace: its panes in reading order, each a stack of tabs (`pane_tabs`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Workspace {
+    pub task: TaskId,
+    pub name: String,
+    /// The tab with the keyboard in it, while it has one.
+    pub focused: Option<PaneId>,
+    pub panes: Vec<PaneView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PaneView {
+    /// The tab on show.
+    pub shown: PaneId,
+    pub tabs: Vec<TabView>,
+}
+
+/// One tab of a pane. The shell adds a terminal's title and screen.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TabView {
+    pub id: PaneId,
+    /// `terminal`, `conversation`, `web`, or another kind's name (`app`, `file`, ...).
+    pub kind: &'static str,
+    pub title: String,
+    /// A conversation's task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<TaskId>,
+    /// A web page's address, its query and fragment cut (they may carry a token).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// A kind's name for a device.
+fn kind_name(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Empty => "empty",
+        Kind::Terminal => "terminal",
+        Kind::App { .. } => "app",
+        Kind::Slot { .. } => "slot",
+        Kind::File { .. } => "file",
+        Kind::Explorer { .. } => "explorer",
+        Kind::Review { .. } => "review",
+        Kind::Decision => "decision",
+        Kind::Web { .. } => "web",
+        Kind::WebTools { .. } => "web_tools",
+        Kind::Page { .. } => "page",
+        Kind::Conversation { .. } => "conversation",
+        Kind::Inspector { .. } => "inspector",
+    }
+}
+
+/// `https://example.com/a?token=1#x` is `https://example.com/a`.
+fn bare_url(url: &str) -> String {
+    url.split(['?', '#']).next().unwrap_or_default().to_string()
+}
+
+fn call_name(call: Call) -> &'static str {
+    match call {
+        Call::Running => "running",
+        Call::Done => "done",
+        Call::Failed => "failed",
+    }
+}
+
+fn hash(value: &impl Serialize) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    serde_json::to_string(value).unwrap_or_default().hash(&mut hasher);
+    hasher.finish()
+}
+
+impl Model {
+    /// What a native agent's turn does now: the call it waits on, else `Working`.
+    fn remote_doing(&self, task: TaskId) -> Option<String> {
+        let turn = self.chat(&Subject::Task(task))?.transcript.turn.as_ref()?;
+        Some(crate::working::waits_on(turn.tool.as_deref()).unwrap_or_else(|| "Working".into()))
+    }
+
+    /// The question card task `task` waits on: its ticket.
+    fn remote_card(&self, task: TaskId) -> Option<u64> {
+        let chat = self.chat(&Subject::Task(task))?;
+        let front = chat.transcript.cards.front()?;
+        (chat.transcript.live && chat.form().is_some()).then_some(front.ticket)
+    }
+
+    /// The Tasks inbox, in its order and groups.
+    pub fn remote_tasks(&self) -> Vec<TaskRow> {
+        let row = |(group, task): (Group, &crate::tasks::Task)| TaskRow {
+            id: task.id,
+            title: task.title.clone(),
+            group,
+            state: task.state,
+            priority: task.priority,
+            project: task.project.clone(),
+            repo: task.repo.clone(),
+            agent: task.agent.clone(),
+            runner: self.runner_of(&Subject::Task(task.id)).map(|runner| runner.name().to_string()),
+            doing: self.remote_doing(task.id),
+            card: self.remote_card(task.id),
+        };
+        self.task_inbox().into_iter().map(row).collect()
+    }
+
+    /// The question cards waiting on the user, in ⌘J's order, with their questions.
+    pub fn remote_cards(&self) -> Vec<Card> {
+        let card = |waiting: super::decisions::Waiting| {
+            let form = self.chat(&Subject::Task(waiting.task))?.form()?;
+            let questions = form.questions.iter().map(|q| Question {
+                header: q.header.text().to_string(),
+                question: q.question.text().to_string(),
+                multi: q.multi,
+                options: (q.options.iter())
+                    .map(|o| Choice {
+                        label: o.label.text().to_string(),
+                        description: o.description.text().to_string(),
+                    })
+                    .collect(),
+            });
+            Some(Card {
+                task: waiting.task,
+                ticket: waiting.ticket,
+                title: self.named(&Subject::Task(waiting.task)),
+                since: waiting.since,
+                questions: questions.collect(),
+            })
+        };
+        self.decision_queue().into_iter().filter_map(card).collect()
+    }
+
+    /// Task `task`'s conversation; `None`: no such task.
+    pub fn remote_conversation(&self, task: TaskId) -> Option<Conversation> {
+        self.tasks.get(task)?;
+        let Some(chat) = self.chat(&Subject::Task(task)) else {
+            return Some(Conversation { task, native: false, live: false, doing: None, entries: Vec::new() });
+        };
+        let items: Vec<&transcript::Item> = chat.transcript.items().collect();
+        let groups = transcript::groups(&items, |_| false);
+        let mut entries = Vec::new();
+        let mut at = 0;
+        while at < items.len() {
+            if let Some(group) = groups.iter().find(|group| group.items.start == at) {
+                let count = |call: Call| group.calls.iter().filter(|c| **c == call).count();
+                let (running, failed) = (count(Call::Running), count(Call::Failed));
+                let title = group.title.clone();
+                entries.push(Line::Tools { title, calls: group.calls.len(), running, failed });
+                at = group.items.end;
+                continue;
+            }
+            let line = match &items[at].entry {
+                Entry::User { text, .. } => Some(Line::User { text: text.text().to_string() }),
+                Entry::Assistant { text, streaming } => {
+                    Some(Line::Assistant { text: text.text().to_string(), streaming: *streaming })
+                }
+                // A sub-agent's own calls are its view's, not the conversation's.
+                Entry::Tool { parent: Some(_), .. } => None,
+                Entry::Tool { tool, label, state, task, .. } => {
+                    Some(Line::Tool { tool: tool.clone(), label: label.clone(), state: call_name(state.with(*task)) })
+                }
+                Entry::Note { text, .. } => Some(Line::Note { text: text.text().to_string() }),
+                Entry::AutoDenied { tool, label, .. } => {
+                    Some(Line::Note { text: format!("Denied without asking: {tool} {label}") })
+                }
+                Entry::Notice(notice) => Some(Line::Notice { notice: notice.clone() }),
+            };
+            entries.extend(line);
+            at += 1;
+        }
+        let (live, doing) = (chat.transcript.live, self.remote_doing(task));
+        Some(Conversation { task, native: true, live, doing, entries })
+    }
+
+    /// Task `task`'s workspace: each pane of its space's tabs in reading order, with its own
+    /// tabs. `None`: no such task.
+    pub fn remote_workspace(&self, task: TaskId) -> Option<Workspace> {
+        self.tasks.get(task)?;
+        let space = self.task_space(task);
+        let at = self.space_tabs(&space);
+        let focus = |at: usize| if at == self.active { self.focused } else { self.tabs[at].focused };
+        let focused = at.iter().find(|at| **at == self.active).or(at.first()).and_then(|at| focus(*at));
+        let tab = |id: PaneId| {
+            let pane = self.pane(id)?;
+            let (task, url) = match &pane.kind {
+                Kind::Conversation { subject } => (subject.task(), None),
+                Kind::Web { url, .. } => (None, Some(bare_url(url))),
+                _ => (None, None),
+            };
+            let title = match &pane.kind {
+                Kind::Conversation { subject } => self.named(subject),
+                _ => String::new(),
+            };
+            Some(TabView { id, kind: kind_name(&pane.kind), title, task, url })
+        };
+        let pane = |leaf: PaneId| {
+            let tabs = self.stack_shown(leaf).map_or_else(|| vec![leaf], |stack| stack.tabs.clone());
+            PaneView { shown: leaf, tabs: tabs.into_iter().filter_map(tab).collect() }
+        };
+        let panes = at.iter().flat_map(|at| self.leaves_of(*at)).map(pane).collect();
+        Some(Workspace { task, name: self.space_title(&space), focused, panes })
+    }
+
+    /// The terminals of the tasks' workspaces: what a device may watch and, with `control`, type in.
+    pub fn remote_terminals(&self) -> Vec<PaneId> {
+        let tasks = self.task_inbox().into_iter().map(|(_, task)| task.id);
+        let mut spaces: Vec<Owner> = tasks.map(|id| self.task_space(id)).collect();
+        spaces.dedup();
+        let at = spaces.iter().flat_map(|space| self.space_tabs(space));
+        let panes = at.flat_map(|at| self.with_stacked(self.leaves_of(at)));
+        let terminal = |id: &PaneId| self.pane(*id).is_some_and(|pane| pane.kind == Kind::Terminal);
+        let mut panes: Vec<PaneId> = panes.filter(terminal).collect();
+        panes.sort_unstable();
+        panes.dedup();
+        panes
+    }
+
+    /// What a device can see change, by topic: `tasks`, `cards`, `conversation/<task>`,
+    /// `workspace/<task>`, each with a value that changes when it does. Terminals are the shell's.
+    pub fn remote_digest(&self) -> Vec<(String, u64)> {
+        let mut topics =
+            vec![("tasks".to_string(), hash(&self.remote_tasks())), ("cards".into(), hash(&self.remote_cards()))];
+        for (_, task) in self.task_inbox() {
+            let chat = self.chat(&Subject::Task(task.id)).map(|chat| {
+                let t = &chat.transcript;
+                (t.revision(), t.live, t.cards.len(), t.turn.as_ref().map(|turn| turn.tool.clone()))
+            });
+            let mut hasher = DefaultHasher::new();
+            chat.hash(&mut hasher);
+            topics.push((format!("conversation/{}", task.id), hasher.finish()));
+            topics.push((format!("workspace/{}", task.id), hash(&self.remote_workspace(task.id))));
+        }
+        topics
+    }
+
+    /// Whether a device's `answers` to task `task`'s card `ticket` would be taken.
+    pub fn remote_answer_check(&self, task: TaskId, ticket: u64, answers: &[Vec<usize>]) -> Result<(), Refused> {
+        self.tasks.live(task).ok_or(Refused::NotFound)?;
+        let chat = self.chat(&Subject::Task(task)).ok_or(Refused::Stale)?;
+        let waits = chat.transcript.live && chat.front_is(ticket) && !chat.deny;
+        let form = chat.form().filter(|_| waits).ok_or(Refused::Stale)?;
+        if form.fits(answers) { Ok(()) } else { Err(Refused::Invalid) }
+    }
+
+    /// Whether a device may type into `pane`: a terminal of a task's workspace.
+    pub fn remote_input_check(&self, pane: PaneId) -> Result<(), Refused> {
+        if self.remote_terminals().contains(&pane) { Ok(()) } else { Err(Refused::NotFound) }
+    }
+
+    pub(super) fn remote_act(&mut self, action: Action, effects: &mut Vec<Effect>) {
+        match action {
+            Action::RemoteAnswer { task, ticket, answers } => {
+                if self.remote_answer_check(task, ticket, &answers).is_err() {
+                    return;
+                }
+                let (subject, now) = (Subject::Task(task), self.now);
+                let Some(chat) = self.chat_mut(&subject) else { return };
+                let Some((_, answers)) = chat.transcript.reply_with(&answers, now) else { return };
+                effects.push(Effect::AgentAnswers { task: subject.clone(), ticket, answers });
+                self.chat_state(&subject);
+            }
+            Action::RemoteInput { pane, text } => {
+                if self.remote_input_check(pane).is_ok() && !text.is_empty() {
+                    effects.push(Effect::RemoteInput { pane, text });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ask::{Chosen, Form};
+    use crate::transcript::Event;
+
+    const ALL: Grants = Grants { read: true, answer: true, control: true };
+    const READ: Grants = Grants { read: true, answer: false, control: false };
+
+    /// A model with task 1, its native agent asking a card of one single-select question (3
+    /// options) and one multi-select (2), ticket 7.
+    fn asking() -> Model {
+        let mut m = Model::default();
+        let id = m.tasks.add("Rebase it".into(), 1, State::Running);
+        assert_eq!(id, 1);
+        let subject = Subject::Task(id);
+        let mut chat = super::super::chat::Chat::new(subject.clone());
+        chat.transcript.live = true;
+        let q = |options: usize, multi| crate::ask::Question {
+            header: transcript::Text::new("H"),
+            question: transcript::Text::new("Which?"),
+            options: (0..options)
+                .map(|i| crate::ask::Choice {
+                    label: transcript::Text::new(&format!("o{i}")),
+                    description: transcript::Text::default(),
+                })
+                .collect(),
+            multi,
+        };
+        let form = Form::new(vec![q(3, false), q(2, true)]);
+        chat.transcript.fold(Event::Text { text: transcript::Text::new("Shall I?") }, 1);
+        chat.transcript.cards.push_back(transcript::Card {
+            ticket: 7,
+            tool: "AskUserQuestion".into(),
+            label: String::new(),
+            detail: transcript::Text::default(),
+            len: 0,
+            cut: false,
+            claim: transcript::Text::default(),
+            expanded: false,
+            ask: form,
+        });
+        m.chats.push(chat);
+        m
+    }
+
+    fn answer(answers: Vec<Vec<usize>>) -> Action {
+        Action::RemoteAnswer { task: 1, ticket: 7, answers }
+    }
+
+    #[test]
+    fn a_device_sends_only_what_its_grants_name() {
+        let input = Action::RemoteInput { pane: 1, text: "ls\r".into() };
+        assert_eq!(refusal(&answer(vec![]), Origin::Remote(ALL)), None);
+        assert_eq!(refusal(&input, Origin::Remote(ALL)), None);
+        assert_eq!(refusal(&answer(vec![]), Origin::Remote(READ)), Some(REFUSED));
+        assert_eq!(refusal(&input, Origin::Remote(Grants { control: false, ..ALL })), Some(REFUSED));
+        // Nothing else, whatever its grants: not a split, not the user's own answer.
+        assert_eq!(refusal(&Action::DecisionsOpen, Origin::Remote(ALL)), Some(REFUSED));
+        assert_eq!(
+            refusal(&Action::TalkAsk { ticket: 7, act: crate::ask::Act::Submit }, Origin::Remote(ALL)),
+            Some(REFUSED)
+        );
+        // A remote action is a device's alone.
+        for origin in [Origin::User, Origin::Socket, Origin::System] {
+            assert_eq!(refusal(&answer(vec![]), origin), Some(REMOTES_ALONE));
+            assert_eq!(refusal(&input, origin), Some(REMOTES_ALONE));
+        }
+    }
+
+    #[test]
+    fn a_device_reads_the_task_its_card_and_its_conversation() {
+        let m = asking();
+        let tasks = m.remote_tasks();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!((tasks[0].id, tasks[0].card, tasks[0].title.as_str()), (1, Some(7), "Rebase it"));
+        let cards = m.remote_cards();
+        assert_eq!(cards.len(), 1);
+        assert_eq!((cards[0].task, cards[0].ticket, cards[0].questions.len()), (1, 7, 2));
+        assert_eq!(cards[0].questions[0].options[2].label, "o2");
+        assert!(cards[0].questions[1].multi);
+        let talk = m.remote_conversation(1).expect("task 1");
+        assert!(talk.native && talk.live);
+        assert_eq!(talk.entries, vec![Line::Assistant { text: "Shall I?".into(), streaming: false }]);
+        assert_eq!(m.remote_conversation(2), None);
+        let json = serde_json::to_value(&talk.entries).unwrap();
+        assert_eq!(json[0]["kind"], "assistant");
+    }
+
+    #[test]
+    fn a_device_answers_a_card_once_with_answers_that_fit() {
+        let mut m = asking();
+        // Too few answers, an option out of range, two picks on a single-select question: refused.
+        for bad in [vec![vec![0]], vec![vec![3], vec![0]], vec![vec![0, 1], vec![0]], vec![vec![0], vec![]]] {
+            assert_eq!(m.remote_answer_check(1, 7, &bad), Err(Refused::Invalid));
+            assert_eq!(m.update(answer(bad).sent_by(Origin::Remote(ALL))), vec![]);
+        }
+        assert_eq!(m.remote_answer_check(1, 6, &[vec![0], vec![1]]), Err(Refused::Stale));
+        assert_eq!(m.remote_answer_check(9, 7, &[vec![0], vec![1]]), Err(Refused::NotFound));
+        // Without `answer`: nothing.
+        assert_eq!(m.update(answer(vec![vec![2], vec![0, 1]]).sent_by(Origin::Remote(READ))), vec![]);
+        let effects = m.update(answer(vec![vec![2], vec![0, 1]]).sent_by(Origin::Remote(ALL)));
+        let chosen = vec![Chosen { options: vec![2], other: None }, Chosen { options: vec![0, 1], other: None }];
+        assert_eq!(effects, vec![Effect::AgentAnswers { task: Subject::Task(1), ticket: 7, answers: chosen }]);
+        assert!(m.remote_cards().is_empty());
+        // Again: the card is gone.
+        assert_eq!(m.remote_answer_check(1, 7, &[vec![2], vec![0, 1]]), Err(Refused::Stale));
+        assert_eq!(m.update(answer(vec![vec![2], vec![0, 1]]).sent_by(Origin::Remote(ALL))), vec![]);
+    }
+
+    #[test]
+    fn the_digest_moves_when_a_card_is_answered() {
+        let mut m = asking();
+        let before = m.remote_digest();
+        assert_eq!(
+            before.iter().map(|(topic, _)| topic.as_str()).collect::<Vec<_>>(),
+            ["tasks", "cards", "conversation/1", "workspace/1"]
+        );
+        assert_eq!(m.remote_digest(), before);
+        m.update(answer(vec![vec![0], vec![1]]).sent_by(Origin::Remote(ALL)));
+        let after = m.remote_digest();
+        let moved: Vec<&str> = before.iter().zip(&after).filter(|(a, b)| a != b).map(|(a, _)| a.0.as_str()).collect();
+        assert_eq!(moved, ["tasks", "cards", "conversation/1"]);
+    }
+
+    #[test]
+    fn a_device_types_only_into_a_terminal_of_a_tasks_workspace() {
+        let mut m = asking();
+        // Task 1's workspace, with a terminal; a terminal on Home is none of a task's.
+        assert_eq!(m.remote_terminals(), Vec::<PaneId>::new());
+        m.update(Action::Split { axis: crate::layout::Axis::Right, kind: Kind::Terminal }.sent_by(Origin::User));
+        assert_eq!(m.remote_terminals(), Vec::<PaneId>::new(), "a terminal on Home");
+        m.update(Action::TaskGo { id: Some(1) }.sent_by(Origin::User));
+        m.update(Action::Split { axis: crate::layout::Axis::Right, kind: Kind::Terminal }.sent_by(Origin::User));
+        let workspace = m.remote_workspace(1).expect("task 1");
+        let terminals = m.remote_terminals();
+        let kinds: Vec<&str> = workspace.panes.iter().flat_map(|p| p.tabs.iter().map(|t| t.kind)).collect();
+        assert_eq!(terminals.len(), 1);
+        assert_eq!(kinds.iter().filter(|k| **k == "terminal").count(), 1, "{workspace:?}");
+        assert_eq!(workspace.focused, Some(terminals[0]));
+        for pane in terminals {
+            let input = Action::RemoteInput { pane, text: "ls\r".into() };
+            assert_eq!(m.update(input.clone().sent_by(Origin::Remote(READ))), vec![]);
+            assert_eq!(
+                m.update(input.sent_by(Origin::Remote(ALL))),
+                vec![Effect::RemoteInput { pane, text: "ls\r".into() }]
+            );
+        }
+        let stray = Action::RemoteInput { pane: 999, text: "ls\r".into() };
+        assert_eq!(m.update(stray.sent_by(Origin::Remote(ALL))), vec![]);
+    }
+
+    #[test]
+    fn a_web_address_loses_its_query_and_fragment() {
+        assert_eq!(bare_url("https://example.com/a?token=1#x"), "https://example.com/a");
+        assert_eq!(bare_url("http://h/"), "http://h/");
+    }
+}
