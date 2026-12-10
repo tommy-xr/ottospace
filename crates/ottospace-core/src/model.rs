@@ -2293,6 +2293,20 @@ pub enum Action {
         pane: PaneId,
         text: String,
     },
+    /// A remote device's message to task `task`'s agent, as ↵ in its composer sends one: now if
+    /// idle, else queued; one that does not run is started for it. The view stays as it is. Only
+    /// a device with `answer`.
+    RemoteMessage {
+        task: TaskId,
+        text: String,
+    },
+    /// A remote device's new task from `line`, as the new-task box files and starts one (a long
+    /// first line cut into the title, the rest asked whole), in no worktree and with the view
+    /// left alone. `known`: what the shell read for the line. Only a device with `start`.
+    RemoteTask {
+        line: String,
+        known: compose::Known,
+    },
     /// A key or click on the shown question card (`ask::Act`), `ticket` as in `TalkAnswer`: a
     /// move, a pick, ↵ (the answers go) or Esc (declined). Only the user's.
     TalkAsk {
@@ -3491,6 +3505,8 @@ impl Action {
             | Action::WorkbookUndo
             | Action::RemoteAnswer { .. }
             | Action::RemoteInput { .. }
+            | Action::RemoteMessage { .. }
+            | Action::RemoteTask { .. }
             | Action::QuickPill { .. } => false,
             | Action::SetAgents { .. }
             | Action::ComposeEnter
@@ -3738,7 +3754,10 @@ impl Action {
     /// one must say. What only loads data (marks, pins, the Dock) is of none: it is kept.
     pub fn feature(&self) -> Option<Feature> {
         match self {
-            Action::RemoteAnswer { .. } | Action::RemoteInput { .. } => Some(Feature::Remote),
+            Action::RemoteAnswer { .. }
+            | Action::RemoteInput { .. }
+            | Action::RemoteMessage { .. }
+            | Action::RemoteTask { .. } => Some(Feature::Remote),
             Action::PaneTabNew | Action::PaneTabStep { .. } | Action::PaneTabAt { .. } => {
                 Some(Feature::PaneTabs)
             }
@@ -7480,7 +7499,10 @@ impl Model {
 
     pub(crate) fn act(&mut self, action: Action, effects: &mut Vec<Effect>) {
         match action {
-            Action::RemoteAnswer { .. } | Action::RemoteInput { .. } => self.remote_act(action, effects),
+            Action::RemoteAnswer { .. }
+            | Action::RemoteInput { .. }
+            | Action::RemoteMessage { .. }
+            | Action::RemoteTask { .. } => self.remote_act(action, effects),
             // An empty pane alone in its tab is the tab's empty state: ⌘D fills it, as a tab with
             // no pane (`empty::Surface::LonePane`).
             Action::Split { axis, kind }
@@ -8095,7 +8117,7 @@ impl Model {
                 // A new worktree only by the user's own ↵ that starts it.
                 let worktree = self.box_worktree().filter(|_| self.compose_worktree && open && self.by_user);
                 let routine = self.compose_routine;
-                if let Some(id) = self.file_titled(&line, None, named) {
+                if let Some(id) = self.file_titled(&line, None, named, false) {
                     if routine {
                         self.routine_draft(id);
                     }
@@ -10164,18 +10186,8 @@ impl Model {
             }
             Subject::Session { .. } => return,
         };
-        // A task's session not listed now (the Tasks section is closed): where it started, and
-        // whether something has it, are read first (`ReadSession`), and the resume waits on that.
-        let unlisted = |(runner, id): &(String, String)| !self.found.iter().any(|s| (&s.runner, &s.id) == (runner, id));
-        let task = subject.task().and_then(|id| self.tasks.get(id));
-        // A session's own, or a task's that is not at work elsewhere.
-        let resumes = task.is_none_or(|t| t.session.as_ref().is_some_and(|l| l.state != Some(State::Running)));
-        let read = self.session_of(&subject).filter(|_| start && resumes && !self.talk_live(&subject));
-        if let Some((runner, id)) = read.filter(unlisted) {
-            self.read_sessions.retain(|(r, i, _)| (r, i) != (&runner, &id));
-            self.awaiting.push(subject.clone());
-            let past = self.past_wanted(&subject);
-            effects.push(Effect::ReadSession { runner, id, past });
+        if start {
+            self.read_before_resume(&subject, effects);
         }
         let start = Some(&subject).filter(|s| start && !self.talk_live(s)).and_then(|s| self.agent_start(s));
         self.leave(effects);
@@ -10223,6 +10235,22 @@ impl Model {
         }
         if let Some(start) = start {
             self.launch(subject, start, brief, effects);
+        }
+    }
+
+    /// A task's session not listed now (the Tasks section is closed): where it started, and
+    /// whether something has it, are read first (`ReadSession`), and the resume waits on that.
+    pub(super) fn read_before_resume(&mut self, subject: &Subject, effects: &mut Vec<Effect>) {
+        let unlisted = |(runner, id): &(String, String)| !self.found.iter().any(|s| (&s.runner, &s.id) == (runner, id));
+        let task = subject.task().and_then(|id| self.tasks.get(id));
+        // A session's own, or a task's that is not at work elsewhere.
+        let resumes = task.is_none_or(|t| t.session.as_ref().is_some_and(|l| l.state != Some(State::Running)));
+        let read = self.session_of(subject).filter(|_| resumes && !self.talk_live(subject));
+        if let Some((runner, id)) = read.filter(unlisted) {
+            self.read_sessions.retain(|(r, i, _)| (r, i) != (&runner, &id));
+            self.awaiting.push(subject.clone());
+            let past = self.past_wanted(subject);
+            effects.push(Effect::ReadSession { runner, id, past });
         }
     }
 
@@ -11083,11 +11111,18 @@ impl Model {
     /// Files `line` as a captured task. `None` if it has no title, or one too long to keep:
     /// nothing is filed.
     pub(crate) fn file_line(&mut self, line: &str, known: Option<compose::Known>) -> Option<TaskId> {
-        self.file_titled(line, known, None)
+        self.file_titled(line, known, None, false)
     }
 
     /// As `file_line`. `title`: the task's title, whatever the line's is; its tags are the line's.
-    fn file_titled(&mut self, line: &str, known: Option<compose::Known>, title: Option<String>) -> Option<TaskId> {
+    /// `cut`: a first line too long for a title is cut, as the box's own is (a device's).
+    pub(super) fn file_titled(
+        &mut self,
+        line: &str,
+        known: Option<compose::Known>,
+        title: Option<String>,
+        cut: bool,
+    ) -> Option<TaskId> {
         let mut draft = match &known {
             Some(known) => self.draft_knowing(line, known, false),
             None => self.draft(line),
@@ -11101,7 +11136,7 @@ impl Model {
         if own {
             self.with_picks(&mut draft);
         }
-        if own && !made_up {
+        if (own || cut) && !made_up {
             compose::cut_title(&mut draft, MAX_TITLE);
         }
         if draft.title.is_empty() || draft.title.chars().count() > MAX_TITLE {
@@ -14366,6 +14401,8 @@ mod tests {
         Action::TalkAsk { .. },
         Action::RemoteAnswer { .. },
         Action::RemoteInput { .. },
+        Action::RemoteMessage { .. },
+        Action::RemoteTask { .. },
         Action::TalkDenyNote,
         Action::TalkEscape,
         Action::TalkInterrupt,
@@ -14977,6 +15014,8 @@ mod tests {
             Action::OfferGone { window: 9 },
             Action::RemoteAnswer { task: 1, ticket: 1, answers: vec![vec![0]] },
             Action::RemoteInput { pane: 1, text: text() },
+            Action::RemoteMessage { task: 1, text: text() },
+            Action::RemoteTask { line: text(), known: Default::default() },
         ];
         let mut places: Vec<usize> = samples.iter().map(index).collect();
         places.sort_unstable();
@@ -15533,7 +15572,7 @@ mod tests {
                 m.update(Action::Split { axis: Right, kind: Kind::Empty });
                 sneak(&mut m, 3);
                 let refused = match action {
-                    Action::RemoteAnswer { .. } | Action::RemoteInput { .. } => Some(remote::REMOTES_ALONE),
+                    _ if remote::sent_by_devices(action) => Some(remote::REMOTES_ALONE),
                     Action::TaskNamed { .. } | Action::TaskNeeds { .. } | Action::TaskSummarized { .. }
                         if origin == Origin::Socket =>
                     {
@@ -15751,7 +15790,7 @@ mod tests {
                     Action::KeyUsed { .. } | Action::ResetKeyUse | Action::RestoreKeyUse { .. } => false,
                     Action::NoticeDismiss { .. } => false,
                     // A device's alone: refused from anyone else.
-                    Action::RemoteAnswer { .. } | Action::RemoteInput { .. } => false,
+                    _ if remote::sent_by_devices(action) => false,
                     // Of a feature off (`pane_tabs` in these tests): it does nothing.
                     _ if action.feature().is_some_and(|feature| !m.features.on(feature)) => false,
                     _ => origin == Origin::User,
@@ -24339,7 +24378,7 @@ mod tests {
                 m.update(Action::QuitAsked { running: vec![running(1, "sleep")] });
                 let user = origin == Origin::User;
                 let refused = match action {
-                    Action::RemoteAnswer { .. } | Action::RemoteInput { .. } => Some(remote::REMOTES_ALONE),
+                    _ if remote::sent_by_devices(action) => Some(remote::REMOTES_ALONE),
                     Action::TaskNamed { .. } | Action::TaskNeeds { .. } | Action::TaskSummarized { .. }
                         if origin == Origin::Socket =>
                     {

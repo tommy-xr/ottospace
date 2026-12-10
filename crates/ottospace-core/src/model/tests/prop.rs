@@ -2191,6 +2191,15 @@ const MAKERS: &[Make] = &[
         Action::RemoteAnswer { task, ticket, answers }
     },
     |g| Action::RemoteInput { pane: g.pane(), text: g.rng.pick(&["ls\r", "\u{3}", ""]).to_string() },
+    // A device's message to a task's agent (or a stray one), and its new task from a line.
+    |g| Action::RemoteMessage {
+        task: g.task(),
+        text: g.rng.pick(&["go on", "  ", "rebase it\nthen test"]).to_string(),
+    },
+    |g| {
+        let line = g.line();
+        Action::RemoteTask { known: g.known(&line), line }
+    },
     // Decisions: open, and keys on the card it shows (else a stray one).
     |_| Action::DecisionsOpen,
     |g| {
@@ -2875,8 +2884,9 @@ fn random(rng: &mut Rng, m: &Model) -> Envelope {
     };
     // A device: read and answer, with or without control. Its own actions mostly from it; any other
     // now and then (refused whole), so a device's step does not crowd out the rest.
-    let device = |control| Origin::Remote(crate::model::remote::Grants { read: true, answer: true, control });
-    let origin = match matches!(action, Action::RemoteAnswer { .. } | Action::RemoteInput { .. }) {
+    let device =
+        |control| Origin::Remote(crate::model::remote::Grants { read: true, answer: true, start: true, control });
+    let origin = match crate::model::remote::sent_by_devices(&action) {
         true => rng.pick(&[device(false), device(true), device(true), Origin::User, Origin::Socket]),
         false if rng.below(16) == 0 => rng.pick(&[device(false), device(true)]),
         false => rng.pick(&[Origin::User, Origin::User, Origin::Socket, Origin::System]),
@@ -6967,8 +6977,16 @@ impl Run {
                         let honoured = routine.is_some_and(|r| m.routines.armed(r) == Armed::On && r.bypasses());
                         ensure!(!launch.bypass || honoured, "{action:?} started {subject:?} asking nothing");
                     }
+                    // And a device's message to the task's agent, or its new task: as the user's ↵.
+                    let device = match (&action, origin) {
+                        (Action::RemoteMessage { task, .. }, Origin::Remote(g)) => {
+                            g.answer && Subject::Task(*task) == *subject
+                        }
+                        (Action::RemoteTask { .. }, Origin::Remote(g)) => g.start && !resumes && !gone(subject),
+                        _ => false,
+                    };
                     ensure!(
-                        user || made || fired || ((asked || switched) && resumes),
+                        user || made || fired || device || ((asked || switched) && resumes),
                         "{origin:?} started an agent for {subject:?}"
                     );
                     ensure!(!gone(subject) && m.agent_runs(subject), "an agent starts for nothing: {subject:?}");
@@ -7061,10 +7079,14 @@ impl Run {
                     // Or the Decisions card's, answered there.
                     let decided = matches!(&action, Action::DecisionsAsk { task: t, .. } if Subject::Task(*t) == *task);
                     // Or a device's answer to its card: the user's, on another screen.
+                    // Or a device's message to its agent: sent now, or the next queued once it is idle.
                     let device = matches!(origin, Origin::Remote(grants) if grants.answer)
-                        && matches!(&action, Action::RemoteAnswer { task: t, .. } if Subject::Task(*t) == *task);
+                        && matches!(&action, Action::RemoteAnswer { task: t, .. } | Action::RemoteMessage { task: t, .. } if Subject::Task(*t) == *task);
+                    // Or the message held for its agent's start (`Chat::queued`), now it has started.
+                    let held = matches!(&action, Action::AgentStarted { task: t, .. } if t == task)
+                        && chats_before.iter().any(|chat| chat.subject == *task && chat.queued.is_some());
                     ensure!(
-                        (user && (shown || decided) || device) && m.agent_runs(task),
+                        (user && (shown || decided) || device || held) && m.agent_runs(task),
                         "{origin:?} reached {task:?}: not the user, or not shown"
                     );
                 }
@@ -12647,7 +12669,7 @@ fn seed_408_a_session_over_home_has_its_agent_chip() {
 /// Decisions seed 4: a device's answer to a card reaches the agent, though its drawer is not shown.
 #[test]
 fn a_devices_answer_reaches_the_agent_of_a_card_not_shown() {
-    let device = Origin::Remote(crate::model::remote::Grants { read: true, answer: true, control: false });
+    let device = Origin::Remote(crate::model::remote::Grants { read: true, answer: true, start: true, control: false });
     let assign = || Assign { agent: None, paths: vec![], resolved: vec![], skills: vec![] };
     let question = vec![crate::ask::tests::question(2, false)];
     let empty = || Text::new("");
