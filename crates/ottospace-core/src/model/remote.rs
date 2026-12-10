@@ -184,6 +184,29 @@ fn call_name(call: Call) -> &'static str {
     }
 }
 
+/// A terminal cell's colour (`0xRRGGBB`) as one of the few a device draws: `default`, `dim`,
+/// `red`, `yellow`, `green`, `cyan`, `blue`, `magenta`. Greys by how light they are, the rest by hue.
+pub fn tone(rgb: u32) -> &'static str {
+    let [r, g, b] = [rgb >> 16 & 0xff, rgb >> 8 & 0xff, rgb & 0xff].map(|c| c as f32 / 255.);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    if max - min < 0.15 {
+        return if (max + min) / 2. < 0.55 { "dim" } else { "default" };
+    }
+    let hue = match max {
+        _ if max == r => 60. * ((g - b) / (max - min)).rem_euclid(6.),
+        _ if max == g => 60. * ((b - r) / (max - min) + 2.),
+        _ => 60. * ((r - g) / (max - min) + 4.),
+    };
+    match hue {
+        h if !(20. ..330.).contains(&h) => "red",
+        h if h < 75. => "yellow",
+        h if h < 155. => "green",
+        h if h < 200. => "cyan",
+        h if h < 260. => "blue",
+        _ => "magenta",
+    }
+}
+
 fn hash(value: &impl Serialize) -> u64 {
     let mut hasher = DefaultHasher::new();
     serde_json::to_string(value).unwrap_or_default().hash(&mut hasher);
@@ -537,6 +560,16 @@ mod tests {
         }
         let stray = Action::RemoteInput { pane: 999, text: "ls\r".into() };
         assert_eq!(m.update(stray.sent_by(Origin::Remote(ALL))), vec![]);
+    }
+
+    #[test]
+    fn a_colour_is_one_of_a_few_tones() {
+        let tones =
+            [0xcd0000, 0x00cd00, 0xcdcd00, 0x0000ee, 0xcd00cd, 0x00cdcd, 0xe5e5e5, 0x000000, 0x7f7f7f, 0xff8700];
+        assert_eq!(
+            tones.map(tone),
+            ["red", "green", "yellow", "blue", "magenta", "cyan", "default", "dim", "dim", "yellow"]
+        );
     }
 
     #[test]

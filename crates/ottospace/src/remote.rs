@@ -1,0 +1,329 @@
+//! Shell half of remote devices' dev transport (`remote` flag; `ottospace_core::model::remote`):
+//! the token, the addresses to listen on, the listener kept to the settings, and each device's
+//! request answered from the model and the terminals. The core decides; this serves.
+
+use std::fs::{self, OpenOptions};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use gpui::{Context, Window};
+use ottospace_core::features::Feature;
+use ottospace_core::model::remote::{Grants, Refused};
+use ottospace_core::settings;
+use ottospace_core::{Action, Origin};
+use ottospace_remote::server::{Ask, Call, Config, Reply, Server};
+use serde_json::{Value, json};
+
+use crate::{Workspace, config, event_log};
+
+/// How often the interfaces' addresses are read again: a new Wi-Fi address moves the listener.
+const ADDRESSES_EVERY: Duration = Duration::from_secs(5);
+
+/// The listener while the flag is on, kept to the settings.
+#[derive(Default)]
+pub(crate) struct Listener {
+    running: Option<Running>,
+    /// What last failed to start (a port in use): not tried again until the settings change.
+    failed: Option<Wanted>,
+    /// The addresses wanted, and when they were read.
+    read: Option<(Instant, Vec<SocketAddr>)>,
+}
+
+struct Running {
+    server: Server,
+    calls: Receiver<Call>,
+    wanted: Wanted,
+}
+
+/// What the settings ask for, the addresses read.
+#[derive(Clone, PartialEq)]
+struct Wanted {
+    addrs: Vec<SocketAddr>,
+    control: bool,
+}
+
+/// The token's file: `<home>/remote/token`, the owner's alone.
+fn token_path(home: &Path) -> PathBuf {
+    home.join("remote").join("token")
+}
+
+/// The token, made once: 32 random bytes as hex. The folder is 0700, the file 0600.
+pub(crate) fn token(home: &Path) -> io::Result<String> {
+    let path = token_path(home);
+    if let Ok(token) = fs::read_to_string(&path) {
+        let token = token.trim();
+        if token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()) {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+            return Ok(token.to_string());
+        }
+    }
+    let dir = path.parent().unwrap_or(home);
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    let token = random_hex(32)?;
+    let _ = fs::remove_file(&path);
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
+    file.write_all(format!("{token}\n").as_bytes())?;
+    Ok(token)
+}
+
+fn random_hex(bytes: usize) -> io::Result<String> {
+    let mut buf = vec![0; bytes];
+    fs::File::open("/dev/urandom")?.read_exact(&mut buf)?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Loopback and each named interface's IPv4 addresses, on `port`. An interface that is down or
+/// unknown gives none.
+fn addresses(remote: &settings::Remote) -> Vec<SocketAddr> {
+    let port = remote.port();
+    let mut addrs = vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)];
+    for (name, ip) in interface_ips() {
+        if remote.interfaces.contains(&name) && !ip.is_loopback() {
+            addrs.push(SocketAddr::new(IpAddr::V4(ip), port));
+        }
+    }
+    addrs.dedup();
+    addrs
+}
+
+/// Every up interface's IPv4 addresses, by name (`getifaddrs`).
+fn interface_ips() -> Vec<(String, Ipv4Addr)> {
+    let mut found = Vec::new();
+    let mut first: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills `first` with a list freed below; each entry is read before then.
+    unsafe {
+        if libc::getifaddrs(&mut first) != 0 {
+            return found;
+        }
+        let mut at = first;
+        while let Some(entry) = at.as_ref() {
+            let up = entry.ifa_flags & libc::IFF_UP as u32 != 0;
+            if up && !entry.ifa_addr.is_null() && (*entry.ifa_addr).sa_family as i32 == libc::AF_INET {
+                let addr = &*(entry.ifa_addr as *const libc::sockaddr_in);
+                let name = std::ffi::CStr::from_ptr(entry.ifa_name).to_string_lossy().into_owned();
+                found.push((name, Ipv4Addr::from(u32::from_be(addr.sin_addr.s_addr))));
+            }
+            at = entry.ifa_next;
+        }
+        libc::freeifaddrs(first);
+    }
+    found
+}
+
+/// The URLs a device reaches, one an address: `http://192.168.1.20:7878/v1/<token>/`.
+pub(crate) fn urls(addrs: &[SocketAddr], token: &str) -> Vec<String> {
+    addrs.iter().map(|addr| format!("http://{addr}/v1/{token}/")).collect()
+}
+
+/// `ottospace remote`: the token and where a device reaches it. The owner's own terminal only.
+pub(crate) fn print_info() -> i32 {
+    let Some(home) = config::get().home.as_deref() else {
+        eprintln!("ottospace remote: no home folder (OTTOSPACE_HOME or ~/.ottospace)");
+        return 1;
+    };
+    let token = match token(home) {
+        Ok(token) => token,
+        Err(err) => {
+            eprintln!("ottospace remote: the token: {err}");
+            return 1;
+        }
+    };
+    let settings = config::live();
+    let remote = settings.remote.clone().unwrap_or_default();
+    let on = settings.features().on(Feature::Remote);
+    println!("remote flag: {}", if on { "on" } else { "off (Settings → Experimental → remote)" });
+    println!("control (type into terminals): {}", remote.control.unwrap_or(false));
+    println!("token: {token}");
+    for url in urls(&addresses(&remote), &token) {
+        println!("{url}");
+    }
+    0
+}
+
+impl Listener {
+    /// Starts, moves or stops the listener to match `wanted` (`None`: the flag is off).
+    fn keep_to(&mut self, wanted: Option<&settings::Remote>) {
+        let Some(remote) = wanted else {
+            (self.running, self.failed, self.read) = (None, None, None);
+            return;
+        };
+        let stale = self.read.as_ref().is_none_or(|(at, _)| at.elapsed() >= ADDRESSES_EVERY);
+        if stale {
+            self.read = Some((Instant::now(), addresses(remote)));
+        }
+        let addrs = self.read.as_ref().map(|(_, addrs)| addrs.clone()).unwrap_or_default();
+        let wanted = Wanted { addrs, control: remote.control.unwrap_or(false) };
+        if self.running.as_ref().is_some_and(|running| running.wanted == wanted)
+            || self.failed.as_ref() == Some(&wanted)
+        {
+            return;
+        }
+        // Stopped first: its port is free for the new one.
+        self.running = None;
+        let Some(home) = config::get().home.as_deref() else { return };
+        match self.start(home, wanted.clone()) {
+            Ok(running) => {
+                // Never the token or a request's path: the addresses alone.
+                let addrs: Vec<String> = running.server.addrs().iter().map(ToString::to_string).collect();
+                event_log::event("remote_listening", json!({ "addrs": addrs, "control": wanted.control }));
+                (self.running, self.failed) = (Some(running), None);
+            }
+            Err(err) => {
+                eprintln!("remote: not listening: {err}");
+                event_log::event("remote_failed", json!({ "error": err.to_string() }));
+                self.failed = Some(wanted);
+            }
+        }
+    }
+
+    fn start(&self, home: &Path, wanted: Wanted) -> io::Result<Running> {
+        let config = Config { addrs: wanted.addrs.clone(), token: token(home)?, epoch: random_hex(8)? };
+        let (calls, received) = channel();
+        let server = Server::start(config, calls, ottospace_mac::wake::post)?;
+        Ok(Running { server, calls: received, wanted })
+    }
+
+    fn grants(&self) -> Grants {
+        let control = self.running.as_ref().is_some_and(|running| running.wanted.control);
+        Grants { read: true, answer: true, control }
+    }
+}
+
+fn ok(body: Value) -> Reply {
+    Reply::Json(200, body)
+}
+
+fn refused(why: Refused) -> Reply {
+    let (status, error) = match why {
+        Refused::NotFound => (404, "not found"),
+        Refused::Stale => (409, "stale: the card is no longer the one asked"),
+        Refused::Invalid => (422, "the answers do not fit the card's questions"),
+    };
+    Reply::Json(status, json!({ "error": error }))
+}
+
+impl Workspace {
+    /// Each frame: the listener kept to the flag and settings, and the devices' requests answered.
+    pub(crate) fn serve_remote(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let settings = config::live();
+        let wanted = settings.remote.clone().unwrap_or_default();
+        self.remote.keep_to(self.on(Feature::Remote).then_some(&wanted));
+        let calls: Vec<Call> = self.remote.running.iter().flat_map(|running| running.calls.try_iter()).collect();
+        for Call { ask, reply } in calls {
+            let _ = reply.send(self.remote_reply(ask, window, cx));
+        }
+    }
+
+    fn remote_reply(&mut self, ask: Ask, window: &Window, cx: &mut Context<Self>) -> Reply {
+        let grants = self.remote.grants();
+        let model = &self.model;
+        match ask {
+            Ask::Machine => {
+                ok(json!({ "grants": { "read": grants.read, "answer": grants.answer, "control": grants.control } }))
+            }
+            Ask::Tasks => ok(json!({ "tasks": model.remote_tasks() })),
+            Ask::Cards => ok(json!({ "cards": model.remote_cards() })),
+            Ask::Conversation(task) => {
+                model.remote_conversation(task).map_or(refused(Refused::NotFound), |c| ok(json!(c)))
+            }
+            Ask::Workspace(task) => self.remote_workspace(task).map_or(refused(Refused::NotFound), ok),
+            Ask::Terminal(pane) => match model.remote_input_check(pane).ok().and_then(|()| self.terminals.get(&pane)) {
+                Some(terminal) => {
+                    let mut screen = terminal.remote_screen();
+                    screen["pane"] = pane.into();
+                    ok(screen)
+                }
+                None => refused(Refused::NotFound),
+            },
+            Ask::Answer { task, ticket, answers } => {
+                if let Err(why) = model.remote_answer_check(task, ticket, &answers) {
+                    return refused(why);
+                }
+                let effects =
+                    self.dispatch(Action::RemoteAnswer { task, ticket, answers }, Origin::Remote(grants), window, cx);
+                drop(effects);
+                ok(json!({ "answered": true }))
+            }
+            Ask::Input { .. } if !grants.control => {
+                Reply::Json(403, json!({ "error": "typing is off: set remote.control in the settings" }))
+            }
+            Ask::Input { pane, text } => {
+                if let Err(why) = model.remote_input_check(pane) {
+                    return refused(why);
+                }
+                drop(self.dispatch(Action::RemoteInput { pane, text }, Origin::Remote(grants), window, cx));
+                ok(json!({ "typed": true }))
+            }
+            Ask::Observe => Reply::Digest(self.remote_digest()),
+        }
+    }
+
+    /// Task `task`'s workspace (`Model::remote_workspace`) with each tab's title as its header
+    /// shows it, and each terminal's screen.
+    fn remote_workspace(&self, task: u32) -> Option<Value> {
+        let view = self.model.remote_workspace(task)?;
+        let mut json = json!(view);
+        for tab in
+            json["panes"].as_array_mut().into_iter().flatten().flat_map(|pane| pane["tabs"].as_array_mut()).flatten()
+        {
+            let id = tab["id"].as_u64().and_then(|id| u32::try_from(id).ok());
+            let Some(pane) = id.and_then(|id| self.model.pane(id)) else { continue };
+            tab["title"] = self.pane_label(pane).to_string().into();
+            if let Some(terminal) = id.and_then(|id| self.terminals.get(&id)) {
+                tab["screen"] = terminal.remote_screen();
+            }
+        }
+        Some(json)
+    }
+
+    /// The model's topics and each watched terminal's: its output and size.
+    fn remote_digest(&self) -> Vec<(String, u64)> {
+        let mut digest = self.model.remote_digest();
+        for pane in self.model.remote_terminals() {
+            let Some(terminal) = self.terminals.get(&pane) else { continue };
+            let mut hasher = DefaultHasher::new();
+            (terminal.output_seq(), terminal.grid_size()).hash(&mut hasher);
+            digest.push((format!("terminal/{pane}"), hasher.finish()));
+        }
+        digest
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scratch::Scratch;
+
+    #[test]
+    fn the_token_is_made_once_and_the_owners_alone() {
+        let home = Scratch::dir("ottospace-remote-token");
+        let made = token(&home).unwrap();
+        assert_eq!(made.len(), 64);
+        assert_eq!(token(&home).unwrap(), made, "read again, not made anew");
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&token_path(&home)), 0o600);
+        assert_eq!(mode(&home.join("remote")), 0o700);
+        // A file left readable is made the owner's again.
+        fs::set_permissions(token_path(&home), fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(token(&home).unwrap(), made);
+        assert_eq!(mode(&token_path(&home)), 0o600);
+        // A broken one is replaced.
+        fs::write(token_path(&home), "short").unwrap();
+        let again = token(&home).unwrap();
+        assert!(again != made && again.len() == 64);
+    }
+
+    #[test]
+    fn loopback_always_and_only_the_named_interfaces() {
+        let none = settings::Remote::default();
+        assert_eq!(addresses(&none), vec![SocketAddr::from(([127, 0, 0, 1], settings::Remote::DEFAULT_PORT))]);
+        let lo = settings::Remote { port: Some(9), interfaces: vec!["lo0".into(), "nope0".into()], control: None };
+        assert_eq!(addresses(&lo), vec![SocketAddr::from(([127, 0, 0, 1], 9))], "loopback once");
+    }
+}
