@@ -1,6 +1,8 @@
 # Remote devices: a headset on the home network (design note, 2026-12-07)
 
-Status: proposed. Nothing built. Slice 0's checks decide whether it is built as written.
+Status: proposed. Nothing of the design below is built. A smaller dev transport is, behind the
+`remote` flag: [Dev transport (2026-12-10)](#dev-transport-2026-12-10), which overrides the
+sections it names until the design below replaces it.
 Guidelines for the app that uses it: [vr-app.md](vr-app.md). The checks: [slice-0.md](slice-0.md).
 
 Scope (the owner, 2026-12-07): a personal Mac and personal devices. Remote connectivity is not
@@ -518,3 +520,138 @@ Open:
    device showing the command; until then words go in as said.
 4. **A headset that cannot scan a QR code** (§2). Proposed: design it only if slice 0 finds the
    Quest app cannot read its camera.
+
+## Dev transport (2026-12-10)
+
+What is built, so the headset's app (peripatos) can be written now. The owner, 2026-12-10: no
+encrypted channel in the device's app; the network is the safety, the owner's own Wi-Fi now and
+a tailnet later. The device's runtime speaks plain `http` and HTTP/1.1, with no TLS and no
+custom headers.
+
+**Decided.**
+
+- **A bearer token in the path**: `http://<mac>:7878/v1/<token>/tasks`. 32 random bytes as hex,
+  made once in `~/.ottospace/remote/token` (folder 0700, file 0600); `ottospace remote` prints it
+  and the URLs. A wrong token is `404`, as a path not in the table; it is compared in constant
+  time. Nothing logs a request's path; the event log has the listener's address count and port.
+- **Off by default**: the Experimental `remote` flag. On, it opens the listener; off, it closes
+  it. (Other flags only hide; this one also listens.)
+- **Where**: 127.0.0.1, and the IPv4 addresses of the interfaces `remote.interfaces` names
+  (`["en0"]` Wi-Fi, `["utun4"]` a tailnet), on `remote.port` (7878). Read again every 5 s: a new
+  address moves the listener. A VPN or tailnet interface is allowed, where §1 refuses it.
+- **Grants**: `read` and `answer`, always; `control` (type into a task's terminal) only with
+  `remote.control: true`, default false, where §4 has it on. A device's action is
+  `Origin::Remote(grants)`; the core refuses any other action from it, and the remote actions
+  from anyone else (`model::remote`, the property test).
+- **Polling or a socket.** The device reads snapshots over HTTP, then either long-polls
+  `changes` or holds the WebSocket. Both say which topics changed; it reads those again.
+
+**Deferred**: Noise (§3), pairing and per-device keys (§2), the Keystore, trusted networks and
+`IP_BOUND_IF` (§1), the Devices tool and its status-bar line (§8), speech (§7), `start`,
+replies at a turn, sessions, filed decisions, `op` ids for retries, bracketed `insert` and the
+closed key list (§6: `input` here writes the text as typed keys), limits per device.
+
+**Accepted risk.** Anyone on the same Wi-Fi reads every request and reply, the token included,
+and can replay it: with `control` on, that is a shell as the user. For the owner's own network
+only. The route to encryption is **Tailscale**: name the tailnet's interface and turn the Wi-Fi's
+off; WireGuard carries everything, and only the owner's tailnet devices reach the port.
+
+**Changed rules**, for the dev transport only:
+
+- §1's "Wi-Fi only, trusted networks, VPN refused": any interface the user names.
+- Rule 4 ("no bearer token crosses the network") and rule 5 (encryption): not held. See the risk.
+- Rule 7 and §5's "never a web pane's URL": a web tab gives its URL with the query and fragment
+  cut (`https://example.com/a?token=1#x` is `https://example.com/a`); its title is the host.
+- A card's id is its task's: `POST cards/<task>/answer` names the ticket in its body.
+
+**Routes.** Every path starts `/v1/<token>/`. Every JSON reply adds `seq` (the change count it is
+true at) and `epoch` (random, made each time the listener starts). Errors are
+`{"error": "..."}` with `400` bad body, `403` no `control`, `404` no such thing or wrong token,
+`405` wrong method, `409` stale card, `413`/`431` too large, `422` answers that do not fit, `426` the
+socket without an upgrade, `503` the app did not answer in 5 s.
+
+| Route | Gives or does |
+|---|---|
+| `GET machine` | `{"protocol":"dev-1","grants":{"read":true,"answer":true,"control":false}}` |
+| `GET tasks` | The Tasks inbox in its order |
+| `GET cards` | The question cards waiting, in ⌘J's order, each with its questions |
+| `GET tasks/<id>/conversation` | The task's conversation as the drawer folds it |
+| `GET tasks/<id>/workspace` | Its panes, each a stack of tabs; a terminal tab with its screen |
+| `GET terminals/<pane>` | A task's terminal's screen |
+| `GET changes?since=<seq>&wait=<ms>&epoch=<epoch>` | The topics changed after `since`, once one has or `wait` (25 s at most) passed |
+| `GET events` | The WebSocket (`Upgrade: websocket`) |
+| `POST cards/<task>/answer` `{"ticket":7,"answers":[[0],[1,2]]}` | Each question's picked options. `{"answered":true}` |
+| `POST terminals/<pane>/input` `{"text":"ls\r"}` | Typed into the terminal (`control`). `{"typed":true}` |
+
+```
+GET tasks
+{"tasks":[{"id":1,"title":"fix the login","group":"needs_you","state":"needs_you","priority":3,
+  "project":null,"repo":null,"agent":null,"runner":"claude","doing":"Bash","card":7}],
+ "seq":4,"epoch":"cbc020ff5f5a90d7"}
+
+GET cards
+{"cards":[{"task":1,"ticket":7,"title":"fix the login","since":1765390000000,
+  "questions":[{"header":"Scope","question":"Which login?","multi":false,
+    "options":[{"label":"Web","description":"the site"},{"label":"CLI","description":""}]}]}],
+ "seq":4,"epoch":"..."}
+
+GET tasks/1/conversation
+{"task":1,"native":true,"live":true,"doing":"Bash","entries":[
+  {"kind":"user","text":"fix the login"},
+  {"kind":"assistant","text":"Looking at the form.","streaming":false},
+  {"kind":"tools","title":"Read 3 files","calls":3,"running":0,"failed":0},
+  {"kind":"tool","tool":"Bash","label":"cargo test","state":"running"},
+  {"kind":"note","text":"..."},
+  {"kind":"notice","notice":{"notice":"interrupted"}}],"seq":4,"epoch":"..."}
+
+GET tasks/1/workspace
+{"task":1,"name":"fix the login","focused":3,"panes":[
+  {"shown":2,"tabs":[{"id":2,"kind":"conversation","title":"fix the login","task":1}]},
+  {"shown":3,"tabs":[{"id":3,"kind":"terminal","title":"~/src/app","screen":{...}},
+                     {"id":4,"kind":"web","title":"example.com","url":"https://example.com/a"}]}],
+ "seq":4,"epoch":"..."}
+
+GET terminals/3   (and a workspace tab's "screen", without "pane")
+{"pane":3,"cols":80,"rows":24,"cursor":{"row":2,"col":8,"visible":true},"alt_screen":false,
+ "lines":[[{"text":"$ make"}],[{"text":"ERR","fg":"red","bold":true},{"text":" ok"}],[]],
+ "seq":4,"epoch":"..."}
+
+GET changes?since=3&wait=20000
+{"seq":4,"epoch":"...","resync":false,"changed":["cards","tasks","conversation/1","terminal/3"]}
+```
+
+- A tab's `kind` is `conversation`, `terminal`, `web`, or another pane kind's name (`app`, `file`,
+  ...): a device shows those as a title alone. `focused` is the tab with the keyboard, or null.
+- A screen is the live grid, whatever the user scrolled back to on the Mac. `lines` has `rows`
+  rows; each is runs of `text` with optional `fg` (`dim`, `red`, `green`, `yellow`, `blue`,
+  `magenta`, `cyan`; none is the default), `bold`, `inverse`. Blanks at a row's end are left out
+  (a blank row is `[]`). A wide character is one character over two columns. A row that shows a
+  live pass reads `PASS=[hidden]`, plain, as on the Mac.
+- Topics: `tasks`, `cards`, `conversation/<task>`, `workspace/<task>`, `terminal/<pane>`, for
+  the tasks in the inbox and the terminals of their workspaces. `resync: true` (another epoch, or
+  a `since` ahead of the Mac): read everything again.
+- A terminal a device may read or type into is one in a task's workspace; any other pane is `404`.
+
+**WebSocket** (`GET events`, plain `ws://`). From the Mac, one JSON text message each:
+
+```
+{"type":"hello","protocol":"dev-1","epoch":"...","seq":4}
+{"type":"changes","epoch":"...","seq":5,"changed":["terminal/3"]}
+{"type":"terminal","pane":3,"seq":5,"screen":{"cols":80,"rows":24,...}}
+{"type":"reply","id":1,"status":200,"body":{"typed":true}}
+```
+
+From the device: `{"op":"input","id":1,"pane":3,"text":"ls\r"}` and
+`{"op":"answer","id":2,"task":1,"ticket":7,"answers":[[0]]}`, each answered by a `reply` with its
+`id`, as the POSTs are. A device's message is 64 KB at most.
+
+**Rates and limits.** The Mac looks for changes every 100 ms, only while a long-poll or a socket
+waits; a `changes` message and each changed terminal's whole screen go out at most once a look,
+so 10 a second per terminal. 32 connections; a request's head 16 KB and body 64 KB; a quiet
+socket is pinged every 20 s.
+
+**Testing.** `ottospace-remote`'s tests serve a fake shell over loopback (every route, the socket,
+fragments); the core's test the grants, views and checks; the e2e test
+`a_remote_device_reads_tasks_and_types_into_a_tasks_terminal` drives the real app. By hand:
+`ottospace-remote-client <url>` reads every route and listens on the socket
+(`cargo run -p ottospace-remote --bin ottospace-remote-client -- <url> [get|answer|input|events]`).
