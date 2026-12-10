@@ -2873,9 +2873,15 @@ fn random(rng: &mut Rng, m: &Model) -> Envelope {
         }
         _ => rng.pick(MAKERS)(&mut Gen { rng, m }),
     };
-    // A device: read and answer, with or without control.
+    // A device: read and answer, with or without control. Its own actions mostly from it; any other
+    // now and then (refused whole), so a device's step does not crowd out the rest.
     let device = |control| Origin::Remote(crate::model::remote::Grants { read: true, answer: true, control });
-    action.sent_by(rng.pick(&[Origin::User, Origin::User, Origin::Socket, Origin::System, device(false), device(true)]))
+    let origin = match matches!(action, Action::RemoteAnswer { .. } | Action::RemoteInput { .. }) {
+        true => rng.pick(&[device(false), device(true), device(true), Origin::User, Origin::Socket]),
+        false if rng.below(16) == 0 => rng.pick(&[device(false), device(true)]),
+        false => rng.pick(&[Origin::User, Origin::User, Origin::Socket, Origin::System]),
+    };
+    action.sent_by(origin)
 }
 
 macro_rules! ensure {
@@ -5318,8 +5324,8 @@ impl Run {
         let task_held_before = m.task_spaces_held(origin);
 
         // An action of a feature that is off changes nothing at all, whoever sent it.
-        // Of a feature off, or a device's action from anyone else: no move at all.
-        let foreign = crate::model::remote::refusal(&action, origin) == Some(crate::model::remote::REMOTES_ALONE);
+        // Of a feature off, a device's action from anyone else, or one a device may not send: no move at all.
+        let foreign = crate::model::remote::refusal(&action, origin).is_some();
         let gated = (m.disabled(&action).is_some() || foreign).then(|| format!("{m:?}"));
         let listed_flags: Vec<(Feature, bool)> =
             m.palette.iter().flat_map(|p| p.feature_matches()).map(|c| (c.feature, c.on)).collect();
@@ -5405,6 +5411,7 @@ impl Run {
         let (sidebar_was, collapsed_was, pinned_was) = (m.sidebar.is_some(), m.drawer_collapsed(), m.sidebar_pinned);
         let section_was = m.sidebar;
         let paned_was = m.paned_talk();
+        let (pane_tabs_was, folded_was) = (m.features.on(crate::features::Feature::PaneTabs), m.folded);
         let tabs_were = m.tools_left();
         let decisions_before = m.decisions.is_some();
         let zoom_before = m.zoom.clone();
@@ -5896,8 +5903,11 @@ impl Run {
         let keyed_unpaned = m.unpaned(paned_was.as_ref()) && m.talk.as_ref().is_some_and(|talk| talk.keys);
         // Nor the transcript shown over the left rail as tabs in panes go off: it would open the
         // drawer by the way, so it folds, kept to open again (seed 1622).
-        let unleft =
-            matches!(action, Action::SetFeatures { .. }) && m.folded == Some(crate::model::rail::Folded::Transcript);
+        let transcript = Some(crate::model::rail::Folded::Transcript);
+        let unleft = pane_tabs_was
+            && !m.features.on(crate::features::Feature::PaneTabs)
+            && folded_was != transcript
+            && m.folded == transcript;
         if let (of, Some(item)) = &rail_before
             && origin != Origin::User
             && m.space() == of
@@ -7050,8 +7060,11 @@ impl Run {
                     let shown = open_on(&m.talk) || (decisions_before && open_on(&talk_before));
                     // Or the Decisions card's, answered there.
                     let decided = matches!(&action, Action::DecisionsAsk { task: t, .. } if Subject::Task(*t) == *task);
+                    // Or a device's answer to its card: the user's, on another screen.
+                    let device = matches!(origin, Origin::Remote(grants) if grants.answer)
+                        && matches!(&action, Action::RemoteAnswer { task: t, .. } if Subject::Task(*t) == *task);
                     ensure!(
-                        user && (shown || decided) && m.agent_runs(task),
+                        (user && (shown || decided) || device) && m.agent_runs(task),
                         "{origin:?} reached {task:?}: not the user, or not shown"
                     );
                 }
@@ -12631,6 +12644,38 @@ fn seed_408_a_session_over_home_has_its_agent_chip() {
     ])
     .unwrap();
 }
+/// Decisions seed 4: a device's answer to a card reaches the agent, though its drawer is not shown.
+#[test]
+fn a_devices_answer_reaches_the_agent_of_a_card_not_shown() {
+    let device = Origin::Remote(crate::model::remote::Grants { read: true, answer: true, control: false });
+    let assign = || Assign { agent: None, paths: vec![], resolved: vec![], skills: vec![] };
+    let question = vec![crate::ask::tests::question(2, false)];
+    let empty = || Text::new("");
+    let asks = Said::Permission {
+        ticket: 1,
+        tool: "AskUserQuestion".into(),
+        label: "AskUserQuestion".into(),
+        detail: empty(),
+        len: 0,
+        cut: false,
+        claim: empty(),
+        questions: question,
+    };
+    replay(&[
+        Action::TaskAdd { title: "a".into(), priority: 2, state: State::Triaged, tab: None, assign: assign() }
+            .sent_by(Origin::User),
+        Action::TaskAdd { title: "b".into(), priority: 1, state: State::Triaged, tab: None, assign: assign() }
+            .sent_by(Origin::User),
+        Action::TaskTalk { id: 2 }.sent_by(Origin::User),
+        Action::TalkStart.sent_by(Origin::User),
+        Action::AgentStarted { task: Subject::Task(2), session: None, at: 1 }.sent_by(Origin::System),
+        Action::AgentEvents { task: Subject::Task(2), events: vec![Said::TurnStarted, asks], at: 5 }
+            .sent_by(Origin::System),
+        Action::RemoteAnswer { task: 2, ticket: 1, answers: vec![vec![1]] }.sent_by(device),
+    ])
+    .unwrap();
+}
+
 /// Seed 1622: tabs in panes turned off by a timer, the transcript shown over the left rail: it
 /// folds rather than open the drawer by the way, and the rail is not the step's to keep.
 #[test]

@@ -102,6 +102,27 @@ pub enum Kind {
     Inspector { of: PaneId },
 }
 
+impl Kind {
+    /// Its name, as its `type` serializes: `terminal`, `web_tools`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Kind::Empty => "empty",
+            Kind::Terminal => "terminal",
+            Kind::App { .. } => "app",
+            Kind::Slot { .. } => "slot",
+            Kind::File { .. } => "file",
+            Kind::Explorer { .. } => "explorer",
+            Kind::Review { .. } => "review",
+            Kind::Decision => "decision",
+            Kind::Web { .. } => "web",
+            Kind::WebTools { .. } => "web_tools",
+            Kind::Page { .. } => "page",
+            Kind::Conversation { .. } => "conversation",
+            Kind::Inspector { .. } => "inspector",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Pane {
     pub id: PaneId,

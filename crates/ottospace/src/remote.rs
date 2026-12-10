@@ -4,7 +4,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -15,10 +15,11 @@ use gpui::{Context, Window};
 use ottospace_core::features::Feature;
 use ottospace_core::model::remote::{Grants, Refused};
 use ottospace_core::settings;
-use ottospace_core::{Action, Origin};
+use ottospace_core::{Action, Effect, Origin};
 use ottospace_remote::server::{Ask, Call, Config, Reply, Server};
 use serde_json::{Value, json};
 
+use crate::collect::random_hex;
 use crate::{Workspace, config, event_log};
 
 /// How often the interfaces' addresses are read again: a new Wi-Fi address moves the listener.
@@ -52,30 +53,39 @@ fn token_path(home: &Path) -> PathBuf {
     home.join("remote").join("token")
 }
 
-/// The token, made once: 32 random bytes as hex. The folder is 0700, the file 0600.
+/// The token, made once: 32 random bytes as hex. The folder is 0700, the file 0600. The app and
+/// `ottospace remote` may both make it at once: the first file linked in place wins, the other reads it.
 pub(crate) fn token(home: &Path) -> io::Result<String> {
     let path = token_path(home);
-    if let Ok(token) = fs::read_to_string(&path) {
+    let read = || {
+        let token = fs::read_to_string(&path).ok()?;
         let token = token.trim();
-        if token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()) {
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-            return Ok(token.to_string());
-        }
+        (token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit())).then(|| token.to_string())
+    };
+    if let Some(token) = read() {
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        return Ok(token);
     }
     let dir = path.parent().unwrap_or(home);
     fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    // A file there is broken (read failed): it goes.
+    if path.exists() {
+        fs::remove_file(&path)?;
+    }
+    // Written whole beside it, then linked in: never a half-written token to read.
     let token = random_hex(32)?;
-    let _ = fs::remove_file(&path);
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
+    let draft = dir.join(format!(".token.{}.tmp", std::process::id()));
+    let _ = fs::remove_file(&draft);
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&draft)?;
     file.write_all(format!("{token}\n").as_bytes())?;
-    Ok(token)
-}
-
-fn random_hex(bytes: usize) -> io::Result<String> {
-    let mut buf = vec![0; bytes];
-    fs::File::open("/dev/urandom")?.read_exact(&mut buf)?;
-    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+    let linked = fs::hard_link(&draft, &path);
+    let _ = fs::remove_file(&draft);
+    match linked {
+        Ok(()) => Ok(token),
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => read().ok_or(err),
+        Err(err) => Err(err),
+    }
 }
 
 /// Loopback and each named interface's IPv4 addresses, on `port`. An interface that is down or
@@ -187,7 +197,9 @@ impl Listener {
     fn start(&self, home: &Path, wanted: Wanted) -> io::Result<Running> {
         let config = Config { addrs: wanted.addrs.clone(), token: token(home)?, epoch: random_hex(8)? };
         let (calls, received) = channel();
-        let server = Server::start(config, calls, ottospace_mac::wake::post)?;
+        // The ticker's look for changes is routine: it must not keep the loop at full rate.
+        let wake = |routine| if routine { ottospace_mac::wake::nudge() } else { ottospace_mac::wake::post() };
+        let server = Server::start(config, calls, wake)?;
         Ok(Running { server, calls: received, wanted })
     }
 
@@ -217,8 +229,9 @@ impl Workspace {
         let wanted = settings.remote.clone().unwrap_or_default();
         self.remote.keep_to(self.on(Feature::Remote).then_some(&wanted));
         let calls: Vec<Call> = self.remote.running.iter().flat_map(|running| running.calls.try_iter()).collect();
-        for Call { ask, reply } in calls {
-            let _ = reply.send(self.remote_reply(ask, window, cx));
+        // One the device gave up on is not carried out late (`Call::expired`).
+        for call in calls.into_iter().filter(|call| !call.expired()) {
+            let _ = call.reply.send(self.remote_reply(call.ask, window, cx));
         }
     }
 
@@ -247,20 +260,27 @@ impl Workspace {
                 if let Err(why) = model.remote_answer_check(task, ticket, &answers) {
                     return refused(why);
                 }
+                // Checked again as it is carried out (a tick may come first): what it did is the reply.
                 let effects =
                     self.dispatch(Action::RemoteAnswer { task, ticket, answers }, Origin::Remote(grants), window, cx);
-                drop(effects);
-                ok(json!({ "answered": true }))
+                match effects.iter().any(|effect| matches!(effect, Effect::AgentAnswers { .. })) {
+                    true => ok(json!({ "answered": true })),
+                    false => refused(Refused::Stale),
+                }
             }
             Ask::Input { .. } if !grants.control => {
                 Reply::Json(403, json!({ "error": "typing is off: set remote.control in the settings" }))
             }
+            Ask::Input { text, .. } if text.is_empty() => Reply::Json(400, json!({ "error": "no text" })),
             Ask::Input { pane, text } => {
                 if let Err(why) = model.remote_input_check(pane) {
                     return refused(why);
                 }
-                drop(self.dispatch(Action::RemoteInput { pane, text }, Origin::Remote(grants), window, cx));
-                ok(json!({ "typed": true }))
+                let effects = self.dispatch(Action::RemoteInput { pane, text }, Origin::Remote(grants), window, cx);
+                match effects.iter().any(|effect| matches!(effect, Effect::RemoteInput { .. })) {
+                    true => ok(json!({ "typed": true })),
+                    false => refused(Refused::NotFound),
+                }
             }
             Ask::Observe => Reply::Digest(self.remote_digest()),
         }

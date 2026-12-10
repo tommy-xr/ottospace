@@ -48,7 +48,7 @@ fn start() -> (Server, Client, Arc<Mutex<Shell>>) {
     });
     let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let config = Config { addrs: vec![addr], token: "s3cret".into(), epoch: "e1".into() };
-    let server = Server::start(config, calls, || {}).expect("listens");
+    let server = Server::start(config, calls, |_| {}).expect("listens");
     let client = Client::new(&format!("http://{}/v1/s3cret", server.addrs()[0])).unwrap();
     (server, client, shell)
 }
@@ -142,8 +142,10 @@ fn a_stopped_server_closes_its_port() {
     let addr = server.addrs()[0];
     assert_eq!(client.get("tasks").unwrap().0, 200);
     drop(server);
-    thread::sleep(Duration::from_millis(200));
-    assert!(std::net::TcpStream::connect(addr).is_err());
+    assert!(std::net::TcpStream::connect(addr).is_err(), "closed once dropped");
+    // Its port is free at once: a restart (a setting changed) binds it again.
+    let config = Config { addrs: vec![addr], token: "s3cret".into(), epoch: "e2".into() };
+    assert!(Server::start(config, channel().0, |_| {}).is_ok());
 }
 
 fn next_of(events: &mut ottospace_remote::client::Events, kind: &str) -> Value {

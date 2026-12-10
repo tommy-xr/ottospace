@@ -111,10 +111,16 @@ impl<R: Read> Reader<R> {
                 }
                 n => n as u64,
             };
-            let (have, most) = (
-                self.partial.as_ref().map_or(0, |(_, bytes)| bytes.len()),
-                if masked { MAX_MESSAGE } else { MAX_FROM_MAC },
-            );
+            // A control frame (close, ping, pong) stands alone: whole, 125 bytes at most.
+            let control = opcode & 0x8 != 0;
+            if control && (!fin || len > 125) {
+                return Err(bad("bad control frame"));
+            }
+            let have = match control {
+                true => 0,
+                false => self.partial.as_ref().map_or(0, |(_, bytes)| bytes.len()),
+            };
+            let most = if masked { MAX_MESSAGE } else { MAX_FROM_MAC };
             if len > (most - have.min(most)) as u64 {
                 return Err(bad("message too long"));
             }
@@ -239,5 +245,18 @@ mod tests {
         let long = vec![b'x'; MAX_MESSAGE + 1];
         assert!(Reader::new(frame(TEXT, &long, Some([0; 4])).as_slice()).read(true).is_err());
         assert_eq!(Reader::new(frame(CLOSE, b"", Some([0; 4])).as_slice()).read(true).unwrap(), Message::Close);
+        // A control frame: whole and short, whatever a message's fragments hold.
+        let key = Some([0; 4]);
+        assert!(Reader::new(frame(PING, &[0; 126], key).as_slice()).read(true).is_err());
+        let mut split = frame(PING, b"", key);
+        split[0] &= 0x7f;
+        assert!(Reader::new(split.as_slice()).read(true).is_err());
+        let mut full = frame(TEXT, &vec![b'x'; MAX_MESSAGE], key);
+        full[0] &= 0x7f;
+        full.extend(frame(PING, b"p", key));
+        full.extend(frame(0, b"", key));
+        let mut from = Reader::new(full.as_slice());
+        assert_eq!(from.read(true).unwrap(), Message::Ping(b"p".to_vec()));
+        assert!(matches!(from.read(true).unwrap(), Message::Text(text) if text.len() == MAX_MESSAGE));
     }
 }

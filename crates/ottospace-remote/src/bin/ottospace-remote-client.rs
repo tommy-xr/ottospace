@@ -108,7 +108,8 @@ fn events(client: &Client, secs: u64) -> Done {
     Ok(())
 }
 
-/// `ls\r` with its escapes as bytes: `\r`, `\n`, `\t`, `\e` (Escape), `\xNN`, `\\`.
+/// `ls\r` with its escapes as bytes: `\r`, `\n`, `\t`, `\e` (Escape), `\xNN` (ASCII: `\x03` is
+/// ⌃C), `\\`. The text goes as a JSON string, so a byte past 0x7f cannot: it is dropped.
 fn unescape(text: &str) -> String {
     let mut out = String::new();
     let mut chars = text.chars();
@@ -124,7 +125,7 @@ fn unescape(text: &str) -> String {
             Some('e') => out.push('\u{1b}'),
             Some('x') => {
                 let hex: String = chars.by_ref().take(2).collect();
-                out.extend(u8::from_str_radix(&hex, 16).ok().map(char::from));
+                out.extend(u8::from_str_radix(&hex, 16).ok().filter(u8::is_ascii).map(char::from));
             }
             Some(other) => out.push(other),
             None => out.push('\\'),

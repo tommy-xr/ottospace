@@ -114,7 +114,7 @@ pub struct Conversation {
 pub enum Line {
     User { text: String },
     Assistant { text: String, streaming: bool },
-    Tool { tool: String, label: String, state: &'static str },
+    Tool { tool: String, label: String, state: Call },
     Tools { title: Option<String>, calls: usize, running: usize, failed: usize },
     Note { text: String },
     Notice { notice: Notice },
@@ -152,35 +152,17 @@ pub struct TabView {
     pub url: Option<String>,
 }
 
-/// A kind's name for a device.
-fn kind_name(kind: &Kind) -> &'static str {
-    match kind {
-        Kind::Empty => "empty",
-        Kind::Terminal => "terminal",
-        Kind::App { .. } => "app",
-        Kind::Slot { .. } => "slot",
-        Kind::File { .. } => "file",
-        Kind::Explorer { .. } => "explorer",
-        Kind::Review { .. } => "review",
-        Kind::Decision => "decision",
-        Kind::Web { .. } => "web",
-        Kind::WebTools { .. } => "web_tools",
-        Kind::Page { .. } => "page",
-        Kind::Conversation { .. } => "conversation",
-        Kind::Inspector { .. } => "inspector",
-    }
-}
-
-/// `https://example.com/a?token=1#x` is `https://example.com/a`.
+/// `https://example.com/a?token=1#x` is `https://example.com/a`; `user:pass@` is cut too.
 fn bare_url(url: &str) -> String {
-    url.split(['?', '#']).next().unwrap_or_default().to_string()
-}
-
-fn call_name(call: Call) -> &'static str {
-    match call {
-        Call::Running => "running",
-        Call::Done => "done",
-        Call::Failed => "failed",
+    let url = url.split(['?', '#']).next().unwrap_or_default();
+    // `https://user:pass@host/p`: the sign-in goes too.
+    match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let host_end = rest.find('/').unwrap_or(rest.len());
+            let from = rest[..host_end].rfind('@').map_or(0, |at| at + 1);
+            format!("{scheme}://{}", &rest[from..])
+        }
+        None => url.to_string(),
     }
 }
 
@@ -298,7 +280,7 @@ impl Model {
                 // A sub-agent's own calls are its view's, not the conversation's.
                 Entry::Tool { parent: Some(_), .. } => None,
                 Entry::Tool { tool, label, state, task, .. } => {
-                    Some(Line::Tool { tool: tool.clone(), label: label.clone(), state: call_name(state.with(*task)) })
+                    Some(Line::Tool { tool: tool.clone(), label: label.clone(), state: state.with(*task) })
                 }
                 Entry::Note { text, .. } => Some(Line::Note { text: text.text().to_string() }),
                 Entry::AutoDenied { tool, label, .. } => {
@@ -332,7 +314,7 @@ impl Model {
                 Kind::Conversation { subject } => self.named(subject),
                 _ => String::new(),
             };
-            Some(TabView { id, kind: kind_name(&pane.kind), title, task, url })
+            Some(TabView { id, kind: pane.kind.name(), title, task, url })
         };
         let pane = |leaf: PaneId| {
             let tabs = self.stack_shown(leaf).map_or_else(|| vec![leaf], |stack| stack.tabs.clone());
@@ -576,5 +558,6 @@ mod tests {
     fn a_web_address_loses_its_query_and_fragment() {
         assert_eq!(bare_url("https://example.com/a?token=1#x"), "https://example.com/a");
         assert_eq!(bare_url("http://h/"), "http://h/");
+        assert_eq!(bare_url("https://me:pw@h.com/a@b?x"), "https://h.com/a@b");
     }
 }

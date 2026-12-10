@@ -647,8 +647,11 @@ From the device: `{"op":"input","id":1,"pane":3,"text":"ls\r"}` and
 
 **Rates and limits.** The Mac looks for changes every 100 ms, only while a long-poll or a socket
 waits; a `changes` message and each changed terminal's whole screen go out at most once a look,
-so 10 a second per terminal. 32 connections; a request's head 16 KB and body 64 KB; a quiet
-socket is pinged every 20 s.
+so 10 a second per terminal; that look does not keep the app's loop at full rate. 32
+connections; a request has 10 s to arrive whole, head 16 KB and body 64 KB; a reply 10 s to be
+written. A socket is pinged every 20 s and closed after 40 s with nothing from the device. An
+answer or input the app has not taken within 4 s is dropped, not carried out late: the device
+was told `503` and may send it again.
 
 **Testing.** `ottospace-remote`'s tests serve a fake shell over loopback (every route, the socket,
 fragments); the core's test the grants, views and checks; the e2e test

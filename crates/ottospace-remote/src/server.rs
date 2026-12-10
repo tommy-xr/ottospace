@@ -51,6 +51,15 @@ pub enum Reply {
 pub struct Call {
     pub ask: Ask,
     pub reply: Sender<Reply>,
+    asked: Instant,
+}
+
+impl Call {
+    /// Asked so long ago that the device has been told 503: an answer or input is not carried
+    /// out late (a device that retries would type twice).
+    pub fn expired(&self) -> bool {
+        self.asked.elapsed() >= EXPIRES
+    }
 }
 
 pub struct Config {
@@ -69,14 +78,18 @@ pub const TICK: Duration = Duration::from_millis(100);
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the shell may take to answer before the device is told 503.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
-/// A WebSocket quiet this long is pinged.
+/// A call this old is dropped unanswered (`Call::expired`): before the device gives up on it.
+const EXPIRES: Duration = Duration::from_secs(4);
+/// How long a reply may take to write to a device that stopped reading.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// A WebSocket is pinged this often; one that sends nothing (no pong) for two is closed.
 const PING_EVERY: Duration = Duration::from_secs(20);
 
 struct Shared {
     token: String,
     epoch: String,
-    calls: Mutex<Sender<Call>>,
-    wake: Box<dyn Fn() + Send + Sync>,
+    calls: Sender<Call>,
+    wake: Box<dyn Fn(bool) + Send + Sync>,
     feed: Mutex<Feed>,
     changed: Condvar,
     /// Requests and sockets waiting for a change: the ticker runs while there are any.
@@ -88,8 +101,9 @@ struct Shared {
 impl Shared {
     fn ask(&self, ask: Ask) -> Option<Reply> {
         let (reply, answer) = channel();
-        self.calls.lock().ok()?.send(Call { ask, reply }).ok()?;
-        (self.wake)();
+        let routine = ask == Ask::Observe;
+        self.calls.send(Call { ask, reply, asked: Instant::now() }).ok()?;
+        (self.wake)(routine);
         answer.recv_timeout(ANSWER_TIMEOUT).ok()
     }
 
@@ -111,18 +125,24 @@ impl Shared {
 pub struct Server {
     shared: Arc<Shared>,
     addrs: Vec<SocketAddr>,
+    /// The threads that hold the listeners: joined on drop, so a new server can bind the port.
+    accepts: Vec<thread::JoinHandle<()>>,
 }
 
 impl Server {
     /// Binds every address (any failing fails the start) and serves. `wake` gets the shell's
-    /// thread to answer `calls`.
-    pub fn start(config: Config, calls: Sender<Call>, wake: impl Fn() + Send + Sync + 'static) -> io::Result<Server> {
+    /// thread to answer `calls`; `true`: the ticker's routine `Observe`, which may wake it gently.
+    pub fn start(
+        config: Config,
+        calls: Sender<Call>,
+        wake: impl Fn(bool) + Send + Sync + 'static,
+    ) -> io::Result<Server> {
         let listeners = config.addrs.iter().map(TcpListener::bind).collect::<io::Result<Vec<_>>>()?;
         let addrs = listeners.iter().map(TcpListener::local_addr).collect::<io::Result<Vec<_>>>()?;
         let shared = Arc::new(Shared {
             token: config.token,
             epoch: config.epoch,
-            calls: Mutex::new(calls),
+            calls,
             wake: Box::new(wake),
             feed: Mutex::new(Feed::default()),
             changed: Condvar::new(),
@@ -130,10 +150,11 @@ impl Server {
             connections: AtomicUsize::new(0),
             stop: AtomicBool::new(false),
         });
+        let mut accepts = Vec::new();
         for listener in listeners {
             listener.set_nonblocking(true)?;
             let shared = shared.clone();
-            thread::spawn(move || accept(listener, shared));
+            accepts.push(thread::spawn(move || accept(listener, shared)));
         }
         let ticker = shared.clone();
         thread::spawn(move || {
@@ -145,7 +166,7 @@ impl Server {
             }
             ticker.changed.notify_all();
         });
-        Ok(Server { shared, addrs })
+        Ok(Server { shared, addrs, accepts })
     }
 
     /// The addresses bound, a port 0 made real.
@@ -158,6 +179,10 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.shared.stop.store(true, SeqCst);
         self.shared.changed.notify_all();
+        // Each looks at `stop` every 50 ms.
+        for accept in self.accepts.drain(..) {
+            let _ = accept.join();
+        }
     }
 }
 
@@ -186,9 +211,9 @@ fn accept(listener: TcpListener, shared: Arc<Shared>) {
 
 /// One connection: one request, or a WebSocket. The path is never logged: it holds the token.
 fn serve(stream: TcpStream, shared: &Shared) {
-    let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let Ok(mut out) = stream.try_clone() else { return };
-    let mut reader = BufReader::new(stream);
+    let mut reader = BufReader::new(Timed { stream, until: Some(Instant::now() + READ_TIMEOUT) });
     let request = match http::read(&mut reader) {
         Ok(request) => request,
         Err(status) => return drop(out.write_all(&http::error(status))),
@@ -199,6 +224,26 @@ fn serve(stream: TcpStream, shared: &Shared) {
         Ok(route) => respond(route, &request.body, shared),
     };
     let _ = out.write_all(&reply);
+}
+
+/// A connection read with a deadline for the whole request, not each read: a peer that sends a
+/// byte a second holds no slot past it. A WebSocket lifts it (`until: None`).
+struct Timed {
+    stream: TcpStream,
+    until: Option<Instant>,
+}
+
+impl io::Read for Timed {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(until) = self.until {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.stream.set_read_timeout(Some(left))?;
+        }
+        self.stream.read(buf)
+    }
 }
 
 /// A reply's JSON with the count and epoch it is true at.
@@ -288,7 +333,7 @@ fn changes(since: u64, wait_ms: u64, epoch: Option<String>, shared: &Shared) -> 
 /// A WebSocket: `hello`, then a `changes` message each time the count moves (and a `terminal`
 /// message with the screen of each terminal changed); a device's `answer` and `input` messages
 /// are answered with `reply`.
-fn events(reader: BufReader<TcpStream>, mut out: TcpStream, request: &http::Request, shared: &Shared) {
+fn events(mut reader: BufReader<Timed>, mut out: TcpStream, request: &http::Request, shared: &Shared) {
     let upgrade = request.header("upgrade").is_some_and(|u| u.eq_ignore_ascii_case("websocket"));
     let (Some(key), true) = (request.header("sec-websocket-key"), upgrade) else {
         return drop(out.write_all(&http::error(426)));
@@ -296,7 +341,8 @@ fn events(reader: BufReader<TcpStream>, mut out: TcpStream, request: &http::Requ
     if out.write_all(&ws::upgrade(key)).is_err() {
         return;
     }
-    let _ = reader.get_ref().set_read_timeout(None);
+    reader.get_mut().until = None;
+    let _ = reader.get_ref().stream.set_read_timeout(None);
     let out = Arc::new(Mutex::new(out));
     let send = |out: &Mutex<TcpStream>, value: Value| {
         let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
@@ -306,13 +352,16 @@ fn events(reader: BufReader<TcpStream>, mut out: TcpStream, request: &http::Requ
     shared.observe();
     let mut last = shared.seq();
     let closed = Arc::new(AtomicBool::new(false));
+    // When the device last sent anything (a pong too): one silent past two pings is gone.
+    let heard = Mutex::new(Instant::now());
     let hello = json!({ "type": "hello", "protocol": crate::PROTOCOL, "epoch": shared.epoch, "seq": last });
     if send(&out, hello) {
         thread::scope(|scope| {
-            let (writer, done) = (out.clone(), closed.clone());
+            let (writer, done, heard) = (out.clone(), closed.clone(), &heard);
             scope.spawn(move || {
                 let mut reader = ws::Reader::new(reader);
                 while let Ok(message) = reader.read(true) {
+                    *heard.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
                     match message {
                         Message::Text(text) => {
                             let reply = device_message(&text, shared);
@@ -331,7 +380,7 @@ fn events(reader: BufReader<TcpStream>, mut out: TcpStream, request: &http::Requ
                 done.store(true, SeqCst);
                 shared.changed.notify_all();
             });
-            let mut quiet = Instant::now();
+            let mut pinged = Instant::now();
             while !closed.load(SeqCst) && !shared.stop.load(SeqCst) {
                 let feed = shared.feed.lock().unwrap_or_else(|e| e.into_inner());
                 let feed = match feed.seq() > last {
@@ -345,7 +394,6 @@ fn events(reader: BufReader<TcpStream>, mut out: TcpStream, request: &http::Requ
                 drop(feed);
                 if seq > last {
                     last = seq;
-                    quiet = Instant::now();
                     let terminals: Vec<u32> =
                         changed.iter().filter_map(|t| t.strip_prefix("terminal/")?.parse().ok()).collect();
                     if !send(&out, json!({ "type": "changes", "epoch": shared.epoch, "seq": seq, "changed": changed }))
@@ -358,8 +406,12 @@ fn events(reader: BufReader<TcpStream>, mut out: TcpStream, request: &http::Requ
                                 send(&out, json!({ "type": "terminal", "pane": pane, "seq": seq, "screen": screen }));
                         }
                     }
-                } else if quiet.elapsed() >= PING_EVERY {
-                    quiet = Instant::now();
+                }
+                if heard.lock().unwrap_or_else(|e| e.into_inner()).elapsed() >= 2 * PING_EVERY {
+                    break;
+                }
+                if pinged.elapsed() >= PING_EVERY {
+                    pinged = Instant::now();
                     let mut stream = out.lock().unwrap_or_else(|e| e.into_inner());
                     if stream.write_all(&ws::frame(ws::PING, b"", None)).is_err() {
                         break;
