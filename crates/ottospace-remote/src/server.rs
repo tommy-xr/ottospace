@@ -1,0 +1,396 @@
+//! The listener: one thread accepting on each address, one a connection, and a ticker that has
+//! the shell observe its digest while anyone waits for a change. Every read and write is a
+//! `Call` the shell answers on its own thread; nothing here touches the model.
+
+use std::io::{self, BufReader, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::feed::Feed;
+use crate::http;
+use crate::route::{Route, route};
+use crate::ws::{self, Message};
+
+/// What a device asks the shell for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ask {
+    Machine,
+    Tasks,
+    Cards,
+    Conversation(u32),
+    Workspace(u32),
+    Terminal(u32),
+    /// A question card's answers: each question's options, by index.
+    Answer {
+        task: u32,
+        ticket: u64,
+        answers: Vec<Vec<usize>>,
+    },
+    /// Text typed into a terminal, as keys.
+    Input {
+        pane: u32,
+        text: String,
+    },
+    /// The digest now (`Feed::observe`).
+    Observe,
+}
+
+/// The shell's answer: a status and its JSON, or the digest.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reply {
+    Json(u16, Value),
+    Digest(Vec<(String, u64)>),
+}
+
+pub struct Call {
+    pub ask: Ask,
+    pub reply: Sender<Reply>,
+}
+
+pub struct Config {
+    /// Where to listen: loopback and the interfaces the user named.
+    pub addrs: Vec<SocketAddr>,
+    pub token: String,
+    /// Made anew each time the listener starts: a device that saw another starts over.
+    pub epoch: String,
+}
+
+/// The most connections at once, a WebSocket's included.
+pub const MAX_CONNECTIONS: usize = 32;
+/// How often a waiting device's changes are looked for: the most a terminal's screen is pushed, 10 a second.
+pub const TICK: Duration = Duration::from_millis(100);
+/// How long a request's head may take to arrive.
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the shell may take to answer before the device is told 503.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
+/// A WebSocket quiet this long is pinged.
+const PING_EVERY: Duration = Duration::from_secs(20);
+
+struct Shared {
+    token: String,
+    epoch: String,
+    calls: Mutex<Sender<Call>>,
+    wake: Box<dyn Fn() + Send + Sync>,
+    feed: Mutex<Feed>,
+    changed: Condvar,
+    /// Requests and sockets waiting for a change: the ticker runs while there are any.
+    waiters: AtomicUsize,
+    connections: AtomicUsize,
+    stop: AtomicBool,
+}
+
+impl Shared {
+    fn ask(&self, ask: Ask) -> Option<Reply> {
+        let (reply, answer) = channel();
+        self.calls.lock().ok()?.send(Call { ask, reply }).ok()?;
+        (self.wake)();
+        answer.recv_timeout(ANSWER_TIMEOUT).ok()
+    }
+
+    fn observe(&self) {
+        if let Some(Reply::Digest(digest)) = self.ask(Ask::Observe) {
+            let mut feed = self.feed.lock().unwrap_or_else(|e| e.into_inner());
+            if feed.observe(&digest) {
+                self.changed.notify_all();
+            }
+        }
+    }
+
+    fn seq(&self) -> u64 {
+        self.feed.lock().unwrap_or_else(|e| e.into_inner()).seq()
+    }
+}
+
+/// A running listener. Dropped, it stops: its addresses close, its sockets end within a tick.
+pub struct Server {
+    shared: Arc<Shared>,
+    addrs: Vec<SocketAddr>,
+}
+
+impl Server {
+    /// Binds every address (any failing fails the start) and serves. `wake` gets the shell's
+    /// thread to answer `calls`.
+    pub fn start(config: Config, calls: Sender<Call>, wake: impl Fn() + Send + Sync + 'static) -> io::Result<Server> {
+        let listeners = config.addrs.iter().map(TcpListener::bind).collect::<io::Result<Vec<_>>>()?;
+        let addrs = listeners.iter().map(TcpListener::local_addr).collect::<io::Result<Vec<_>>>()?;
+        let shared = Arc::new(Shared {
+            token: config.token,
+            epoch: config.epoch,
+            calls: Mutex::new(calls),
+            wake: Box::new(wake),
+            feed: Mutex::new(Feed::default()),
+            changed: Condvar::new(),
+            waiters: AtomicUsize::new(0),
+            connections: AtomicUsize::new(0),
+            stop: AtomicBool::new(false),
+        });
+        for listener in listeners {
+            listener.set_nonblocking(true)?;
+            let shared = shared.clone();
+            thread::spawn(move || accept(listener, shared));
+        }
+        let ticker = shared.clone();
+        thread::spawn(move || {
+            while !ticker.stop.load(SeqCst) {
+                if ticker.waiters.load(SeqCst) > 0 {
+                    ticker.observe();
+                }
+                thread::sleep(TICK);
+            }
+            ticker.changed.notify_all();
+        });
+        Ok(Server { shared, addrs })
+    }
+
+    /// The addresses bound, a port 0 made real.
+    pub fn addrs(&self) -> &[SocketAddr] {
+        &self.addrs
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, SeqCst);
+        self.shared.changed.notify_all();
+    }
+}
+
+fn accept(listener: TcpListener, shared: Arc<Shared>) {
+    while !shared.stop.load(SeqCst) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                if shared.connections.fetch_add(1, SeqCst) >= MAX_CONNECTIONS {
+                    shared.connections.fetch_sub(1, SeqCst);
+                    let _ = (&stream).write_all(&http::error(503));
+                    continue;
+                }
+                let shared = shared.clone();
+                thread::spawn(move || {
+                    let _ = stream.set_nonblocking(false);
+                    serve(stream, &shared);
+                    shared.connections.fetch_sub(1, SeqCst);
+                });
+            }
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(50)),
+            // e.g. out of file descriptors: wait, do not spin.
+            Err(_) => thread::sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
+/// One connection: one request, or a WebSocket. The path is never logged: it holds the token.
+fn serve(stream: TcpStream, shared: &Shared) {
+    let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+    let Ok(mut out) = stream.try_clone() else { return };
+    let mut reader = BufReader::new(stream);
+    let request = match http::read(&mut reader) {
+        Ok(request) => request,
+        Err(status) => return drop(out.write_all(&http::error(status))),
+    };
+    let reply = match route(&request.method, &request.target, &shared.token) {
+        Err(status) => http::error(status),
+        Ok(Route::Events) => return events(reader, out, &request, shared),
+        Ok(route) => respond(route, &request.body, shared),
+    };
+    let _ = out.write_all(&reply);
+}
+
+/// A reply's JSON with the count and epoch it is true at.
+fn stamped(status: u16, mut body: Value, seq: u64, epoch: &str) -> Vec<u8> {
+    if status == 200
+        && let Some(object) = body.as_object_mut()
+    {
+        object.insert("seq".into(), seq.into());
+        object.insert("epoch".into(), epoch.into());
+    }
+    http::response(status, &body.to_string())
+}
+
+fn respond(route: Route, body: &[u8], shared: &Shared) -> Vec<u8> {
+    let read = |ask: Ask| {
+        // The count before the read: a change after it is seen again, never missed.
+        let seq = shared.seq();
+        match shared.ask(ask) {
+            Some(Reply::Json(status, body)) => stamped(status, body, seq, &shared.epoch),
+            _ => http::error(503),
+        }
+    };
+    let json: Option<Value> = serde_json::from_slice(body).ok();
+    match route {
+        Route::Machine => {
+            let seq = shared.seq();
+            match shared.ask(Ask::Machine) {
+                Some(Reply::Json(200, mut body)) => {
+                    body["protocol"] = crate::PROTOCOL.into();
+                    stamped(200, body, seq, &shared.epoch)
+                }
+                _ => http::error(503),
+            }
+        }
+        Route::Tasks => read(Ask::Tasks),
+        Route::Cards => read(Ask::Cards),
+        Route::Conversation(task) => read(Ask::Conversation(task)),
+        Route::Workspace(task) => read(Ask::Workspace(task)),
+        Route::Terminal(pane) => read(Ask::Terminal(pane)),
+        Route::Changes { since, wait_ms, epoch } => changes(since, wait_ms, epoch, shared),
+        Route::Answer { task } => match json.as_ref().and_then(|v| answer(task, v)) {
+            Some(ask) => read(ask),
+            None => http::error(400),
+        },
+        Route::Input { pane } => match json.as_ref().and_then(|v| input(pane, v)) {
+            Some(ask) => read(ask),
+            None => http::error(400),
+        },
+        Route::Events => http::error(426),
+    }
+}
+
+/// `{"ticket": 7, "answers": [[0], [1, 2]]}`.
+fn answer(task: u32, body: &Value) -> Option<Ask> {
+    let ticket = body.get("ticket")?.as_u64()?;
+    let answers = body.get("answers")?.as_array()?;
+    let picks = |q: &Value| q.as_array()?.iter().map(|o| o.as_u64().map(|o| o as usize)).collect::<Option<Vec<_>>>();
+    Some(Ask::Answer { task, ticket, answers: answers.iter().map(picks).collect::<Option<Vec<_>>>()? })
+}
+
+/// `{"text": "ls\r"}`.
+fn input(pane: u32, body: &Value) -> Option<Ask> {
+    Some(Ask::Input { pane, text: body.get("text")?.as_str()?.to_string() })
+}
+
+/// The topics changed after `since`, waiting up to `wait_ms` for one. Another epoch, or a count
+/// this run never reached: `resync`, read everything again.
+fn changes(since: u64, wait_ms: u64, epoch: Option<String>, shared: &Shared) -> Vec<u8> {
+    let resync = |seq: u64| epoch.as_deref().is_some_and(|e| e != shared.epoch) || since > seq;
+    shared.waiters.fetch_add(1, SeqCst);
+    shared.observe();
+    let deadline = Instant::now() + Duration::from_millis(wait_ms);
+    let mut feed = shared.feed.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let (seq, changed) = (feed.seq(), feed.since(since));
+        let left = deadline.saturating_duration_since(Instant::now());
+        if resync(seq) || !changed.is_empty() || left.is_zero() || shared.stop.load(SeqCst) {
+            drop(feed);
+            shared.waiters.fetch_sub(1, SeqCst);
+            let body = json!({ "seq": seq, "epoch": shared.epoch, "resync": resync(seq), "changed": changed });
+            return http::response(200, &body.to_string());
+        }
+        feed = shared.changed.wait_timeout(feed, left).map(|(f, _)| f).unwrap_or_else(|e| e.into_inner().0);
+    }
+}
+
+/// A WebSocket: `hello`, then a `changes` message each time the count moves (and a `terminal`
+/// message with the screen of each terminal changed); a device's `answer` and `input` messages
+/// are answered with `reply`.
+fn events(reader: BufReader<TcpStream>, mut out: TcpStream, request: &http::Request, shared: &Shared) {
+    let upgrade = request.header("upgrade").is_some_and(|u| u.eq_ignore_ascii_case("websocket"));
+    let (Some(key), true) = (request.header("sec-websocket-key"), upgrade) else {
+        return drop(out.write_all(&http::error(426)));
+    };
+    if out.write_all(&ws::upgrade(key)).is_err() {
+        return;
+    }
+    let _ = reader.get_ref().set_read_timeout(None);
+    let out = Arc::new(Mutex::new(out));
+    let send = |out: &Mutex<TcpStream>, value: Value| {
+        let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
+        ws::write_text(&mut *out, &value.to_string()).is_ok()
+    };
+    shared.waiters.fetch_add(1, SeqCst);
+    shared.observe();
+    let mut last = shared.seq();
+    let closed = Arc::new(AtomicBool::new(false));
+    let hello = json!({ "type": "hello", "protocol": crate::PROTOCOL, "epoch": shared.epoch, "seq": last });
+    if send(&out, hello) {
+        thread::scope(|scope| {
+            let (writer, done) = (out.clone(), closed.clone());
+            scope.spawn(move || {
+                let mut reader = ws::Reader::new(reader);
+                while let Ok(message) = reader.read(true) {
+                    match message {
+                        Message::Text(text) => {
+                            let reply = device_message(&text, shared);
+                            if !send(&writer, reply) {
+                                break;
+                            }
+                        }
+                        Message::Ping(payload) => {
+                            let mut out = writer.lock().unwrap_or_else(|e| e.into_inner());
+                            let _ = out.write_all(&ws::frame(ws::PONG, &payload, None));
+                        }
+                        Message::Close => break,
+                        Message::Binary(_) | Message::Pong => {}
+                    }
+                }
+                done.store(true, SeqCst);
+                shared.changed.notify_all();
+            });
+            let mut quiet = Instant::now();
+            while !closed.load(SeqCst) && !shared.stop.load(SeqCst) {
+                let feed = shared.feed.lock().unwrap_or_else(|e| e.into_inner());
+                let feed = match feed.seq() > last {
+                    true => feed,
+                    false => shared
+                        .changed
+                        .wait_timeout(feed, Duration::from_secs(1))
+                        .map_or_else(|e| e.into_inner().0, |(f, _)| f),
+                };
+                let (seq, changed) = (feed.seq(), feed.since(last));
+                drop(feed);
+                if seq > last {
+                    last = seq;
+                    quiet = Instant::now();
+                    let terminals: Vec<u32> =
+                        changed.iter().filter_map(|t| t.strip_prefix("terminal/")?.parse().ok()).collect();
+                    if !send(&out, json!({ "type": "changes", "epoch": shared.epoch, "seq": seq, "changed": changed }))
+                    {
+                        break;
+                    }
+                    for pane in terminals {
+                        if let Some(Reply::Json(200, screen)) = shared.ask(Ask::Terminal(pane)) {
+                            let _ =
+                                send(&out, json!({ "type": "terminal", "pane": pane, "seq": seq, "screen": screen }));
+                        }
+                    }
+                } else if quiet.elapsed() >= PING_EVERY {
+                    quiet = Instant::now();
+                    let mut stream = out.lock().unwrap_or_else(|e| e.into_inner());
+                    if stream.write_all(&ws::frame(ws::PING, b"", None)).is_err() {
+                        break;
+                    }
+                }
+            }
+            // The reader ends with the connection.
+            let stream = out.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = (&*stream).write_all(&ws::frame(ws::CLOSE, b"", None));
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        });
+    }
+    shared.waiters.fetch_sub(1, SeqCst);
+}
+
+/// A device's message on the socket: `{"op": "answer", "id": 1, "task": 3, "ticket": 7,
+/// "answers": [[0]]}` or `{"op": "input", "id": 2, "pane": 5, "text": "ls\r"}`. Its reply:
+/// `{"type": "reply", "id": 1, "status": 200, "body": {...}}`.
+fn device_message(text: &str, shared: &Shared) -> Value {
+    let message: Value = serde_json::from_str(text).unwrap_or_default();
+    let id = message.get("id").cloned().unwrap_or(Value::Null);
+    let number = |name: &str| message.get(name).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+    let ask = match message.get("op").and_then(Value::as_str) {
+        Some("answer") => number("task").and_then(|task| answer(task, &message)),
+        Some("input") => number("pane").and_then(|pane| input(pane, &message)),
+        _ => None,
+    };
+    let (status, body) = match ask.map(|ask| shared.ask(ask)) {
+        None => (400, json!({ "error": http::reason(400) })),
+        Some(Some(Reply::Json(status, body))) => (status, body),
+        Some(_) => (503, json!({ "error": http::reason(503) })),
+    };
+    json!({ "type": "reply", "id": id, "status": status, "body": body })
+}
