@@ -6,6 +6,9 @@
 //! ottospace-remote-client <url> get <path>              one route, e.g. `tasks/3/workspace`
 //! ottospace-remote-client <url> answer <task> <ticket> '[[0],[1]]'
 //! ottospace-remote-client <url> input <pane> 'ls\r'     `\r`, `\n`, `\t`, `\e`, `\xNN` as bytes
+//! ottospace-remote-client <url> message <task> 'go on'  to the task's agent
+//! ottospace-remote-client <url> task 'fix it' [repo]     a new task
+//! ottospace-remote-client <url> voice <clip.wav> [task]  its words to the task, or a new task
 //! ottospace-remote-client <url> events [seconds]        the socket's messages, one a line
 //! ```
 
@@ -18,7 +21,9 @@ use serde_json::{Value, json};
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(url) = args.first() else {
-        eprintln!("usage: ottospace-remote-client <http://host:port/v1/token> [all|get|answer|input|events] ...");
+        eprintln!(
+            "usage: ottospace-remote-client <http://host:port/v1/token> [all|get|answer|input|message|task|voice|events] ..."
+        );
         return ExitCode::from(2);
     };
     let client = match Client::new(url) {
@@ -36,6 +41,11 @@ fn main() -> ExitCode {
         ["input", pane, text] => {
             print_reply(client.post(&format!("terminals/{pane}/input"), &json!({ "text": unescape(text) })))
         }
+        ["message", task, text] => print_reply(client.post(&format!("tasks/{task}/message"), &json!({ "text": text }))),
+        ["task", text] => print_reply(client.post("tasks", &json!({ "text": text }))),
+        ["task", text, repo] => print_reply(client.post("tasks", &json!({ "text": text, "repo": repo }))),
+        ["voice", file] => voice(&client, file, None),
+        ["voice", file, task] => voice(&client, file, Some(task)),
         ["events"] => events(&client, 10),
         ["events", secs] => events(&client, secs.parse().unwrap_or(10)),
         _ => Err("unknown command: see the file's head for usage".into()),
@@ -91,6 +101,17 @@ fn answer(client: &Client, task: &str, ticket: &str, answers: &str) -> Done {
     let ticket: u64 = ticket.parse().map_err(|_| "the ticket is a number")?;
     let answers: Value = serde_json::from_str(answers).map_err(|_| "the answers are JSON: [[0],[1,2]]")?;
     print_reply(client.post(&format!("cards/{task}/answer"), &json!({ "ticket": ticket, "answers": answers })))
+}
+
+/// A WAV clip's words to task `task`, or a new task; how long the Mac took is printed after.
+fn voice(client: &Client, file: &str, task: Option<&str>) -> Done {
+    let clip = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+    let path = task.map_or("voice".to_string(), |task| format!("voice?task={task}"));
+    let started = Instant::now();
+    let reply = client.post_bytes(&path, "audio/wav", &clip);
+    let done = print_reply(reply);
+    println!("in {} ms", started.elapsed().as_millis());
+    done
 }
 
 fn events(client: &Client, secs: u64) -> Done {

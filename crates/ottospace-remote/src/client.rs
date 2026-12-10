@@ -41,17 +41,25 @@ impl Client {
         self.request("POST", path, Some(body))
     }
 
+    /// `POST <path>` of `bytes` as `kind` (`audio/wav`): its status and JSON.
+    pub fn post_bytes(&self, path: &str, kind: &str, bytes: &[u8]) -> io::Result<(u16, Value)> {
+        self.send("POST", path, &format!("Content-Type: {kind}\r\n"), bytes)
+    }
+
     fn request(&self, method: &str, path: &str, body: Option<&Value>) -> io::Result<(u16, Value)> {
+        self.send(method, path, "", body.map(Value::to_string).unwrap_or_default().as_bytes())
+    }
+
+    fn send(&self, method: &str, path: &str, headers: &str, body: &[u8]) -> io::Result<(u16, Value)> {
         let mut stream = self.connect()?;
-        let body = body.map(Value::to_string).unwrap_or_default();
         let head = format!(
-            "{method} {}/{path} HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "{method} {}/{path} HTTP/1.1\r\nHost: {}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
             self.base,
             self.host,
             body.len()
         );
         stream.write_all(head.as_bytes())?;
-        stream.write_all(body.as_bytes())?;
+        stream.write_all(body)?;
         let mut reader = BufReader::new(stream);
         let mut status = String::new();
         reader.read_line(&mut status)?;

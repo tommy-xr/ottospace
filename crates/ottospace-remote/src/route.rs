@@ -27,6 +27,13 @@ pub enum Route {
     Answer { task: u32 },
     /// `POST terminals/<pane>/input` `{"text": "ls\r"}`.
     Input { pane: u32 },
+    /// `POST tasks/<id>/message` `{"text": "rebase it"}`: to its agent, as its composer sends.
+    Message { task: u32 },
+    /// `POST tasks` `{"text": "fix the login", "repo": "app"}`: a new task, as the new-task box files it.
+    NewTask,
+    /// `POST voice?task=<id>`: a spoken clip (WAV), its words then a message to task `id`, or
+    /// without one a new task.
+    Voice { task: Option<u32> },
 }
 
 /// `method` on `target`, if `token` is its token. `Err`: 404 (no such path, or another token) or
@@ -40,17 +47,17 @@ pub fn route(method: &str, target: &str, token: &str) -> Result<Route, u16> {
     }
     let rest: Vec<&str> = parts.collect();
     let id = |s: &str| s.parse::<u32>().map_err(|_| 404u16);
+    let param =
+        |name: &str| query.split('&').filter_map(|kv| kv.split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| v);
     let (route, post) = match rest.as_slice() {
         ["machine"] => (Route::Machine, false),
+        ["tasks"] if method == "POST" => (Route::NewTask, true),
         ["tasks"] => (Route::Tasks, false),
         ["cards"] => (Route::Cards, false),
         ["tasks", task, "conversation"] => (Route::Conversation(id(task)?), false),
         ["tasks", task, "workspace"] => (Route::Workspace(id(task)?), false),
         ["terminals", pane] => (Route::Terminal(id(pane)?), false),
         ["changes"] => {
-            let param = |name: &str| {
-                query.split('&').filter_map(|kv| kv.split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| v)
-            };
             let number = |name: &str| param(name).map_or(Ok(0), |v| v.parse::<u64>().map_err(|_| 400u16));
             let epoch = param("epoch").map(String::from);
             (Route::Changes { since: number("since")?, wait_ms: number("wait")?.min(MAX_WAIT_MS), epoch }, false)
@@ -58,6 +65,11 @@ pub fn route(method: &str, target: &str, token: &str) -> Result<Route, u16> {
         ["events"] => (Route::Events, false),
         ["cards", task, "answer"] => (Route::Answer { task: id(task)? }, true),
         ["terminals", pane, "input"] => (Route::Input { pane: id(pane)? }, true),
+        ["tasks", task, "message"] => (Route::Message { task: id(task)? }, true),
+        ["voice"] => {
+            let task = param("task").map(|v| v.parse::<u32>().map_err(|_| 400u16)).transpose()?;
+            (Route::Voice { task }, true)
+        }
         _ => return Err(404),
     };
     match (method, post) {
@@ -92,6 +104,10 @@ mod tests {
         assert_eq!(r("GET", "/v1/tok/events"), Ok(Route::Events));
         assert_eq!(r("POST", "/v1/tok/cards/3/answer"), Ok(Route::Answer { task: 3 }));
         assert_eq!(r("POST", "/v1/tok/terminals/5/input"), Ok(Route::Input { pane: 5 }));
+        assert_eq!(r("POST", "/v1/tok/tasks/3/message"), Ok(Route::Message { task: 3 }));
+        assert_eq!(r("POST", "/v1/tok/tasks"), Ok(Route::NewTask));
+        assert_eq!(r("POST", "/v1/tok/voice"), Ok(Route::Voice { task: None }));
+        assert_eq!(r("POST", "/v1/tok/voice?task=4"), Ok(Route::Voice { task: Some(4) }));
     }
 
     #[test]
@@ -102,7 +118,10 @@ mod tests {
         assert_eq!(route("GET", "/v1/tok/settings", "tok"), Err(404));
         assert_eq!(route("GET", "/v1/tok/tasks/x/conversation", "tok"), Err(404));
         assert_eq!(route("GET", "/v2/tok/tasks", "tok"), Err(404));
-        assert_eq!(route("POST", "/v1/tok/tasks", "tok"), Err(405));
+        assert_eq!(route("PUT", "/v1/tok/tasks", "tok"), Err(405));
+        assert_eq!(route("GET", "/v1/tok/tasks/3/message", "tok"), Err(405));
+        assert_eq!(route("GET", "/v1/tok/voice", "tok"), Err(405));
+        assert_eq!(route("POST", "/v1/tok/voice?task=x", "tok"), Err(400));
         assert_eq!(route("GET", "/v1/tok/cards/3/answer", "tok"), Err(405));
         assert_eq!(route("GET", "/v1/tok/changes?since=x", "tok"), Err(400));
     }

@@ -8,6 +8,7 @@ pub mod feed;
 pub mod http;
 pub mod route;
 pub mod server;
+pub mod wav;
 pub mod ws;
 
 /// What `GET /v1/<token>/machine` says it speaks. Changes only by adding.

@@ -32,6 +32,9 @@ fn answer(shell: &mut Shell, ask: Ask) -> Reply {
         Ask::Answer { ticket: 7, .. } => Reply::Json(200, json!({ "answered": true })),
         Ask::Answer { .. } => Reply::Json(409, json!({ "error": "stale" })),
         Ask::Input { pane: 5, .. } => Reply::Json(200, json!({ "typed": true })),
+        Ask::Message { task: 1, .. } => Reply::Json(200, json!({ "sent": true })),
+        Ask::Message { .. } => Reply::Json(404, json!({ "error": "not found" })),
+        Ask::NewTask { .. } => Reply::Json(200, json!({ "task": 2 })),
         _ => Reply::Json(404, json!({ "error": "Not Found" })),
     }
 }
@@ -47,10 +50,20 @@ fn start() -> (Server, Client, Arc<Mutex<Shell>>) {
         }
     });
     let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
-    let config = Config { addrs: vec![addr], token: "s3cret".into(), epoch: "e1".into() };
+    let config = Config { addrs: vec![addr], token: "s3cret".into(), epoch: "e1".into(), transcribe: transcriber() };
     let server = Server::start(config, calls, |_| {}).expect("listens");
     let client = Client::new(&format!("http://{}/v1/s3cret", server.addrs()[0])).unwrap();
     (server, client, shell)
+}
+
+/// A made-up recogniser: a clip of silence is no words, one sample of 1 fails, anything else says
+/// how many samples it heard.
+fn transcriber() -> ottospace_remote::server::Transcribe {
+    Arc::new(|samples: &[i16]| match samples {
+        [1] => Err("the speech model is not installed".into()),
+        _ if samples.iter().all(|s| *s == 0) => Ok("  ".into()),
+        _ => Ok(format!("heard {} samples", samples.len())),
+    })
 }
 
 #[test]
@@ -80,8 +93,64 @@ fn every_route_answers_with_the_shells_json_its_count_and_epoch() {
     // Another token is no path at all; another method is not allowed.
     let stranger = Client::new(&format!("http://{}/v1/guess", _server.addrs()[0])).unwrap();
     assert_eq!(stranger.get("tasks").unwrap().0, 404);
-    assert_eq!(client.post("tasks", &json!({})).unwrap().0, 405);
+    assert_eq!(client.post("tasks", &json!({})).unwrap().0, 400);
+    assert_eq!(client.get("tasks/1/message").unwrap().0, 405);
     assert_eq!(client.get("events").unwrap().0, 426);
+}
+
+#[test]
+fn a_message_and_a_new_task_reach_the_shell() {
+    let (_server, client, shell) = start();
+    assert_eq!(
+        client.post("tasks/1/message", &json!({ "text": "go on" })).unwrap(),
+        (200, json!({ "sent": true, "seq": 0, "epoch": "e1" }))
+    );
+    assert_eq!(client.post("tasks/9/message", &json!({ "text": "go on" })).unwrap().0, 404);
+    assert_eq!(client.post("tasks/1/message", &json!({ "words": "go on" })).unwrap().0, 400);
+    assert_eq!(client.post("tasks", &json!({ "text": "fix it", "repo": "app" })).unwrap().1["task"], 2);
+    assert_eq!(client.post("tasks", &json!({ "text": "fix it", "repo": 3 })).unwrap().0, 400);
+    let sent = shell.lock().unwrap().sent.clone();
+    assert!(sent.contains(&Ask::Message { task: 1, text: "go on".into() }));
+    assert!(sent.contains(&Ask::NewTask { text: "fix it".into(), repo: Some("app".into()) }));
+}
+
+#[test]
+fn a_spoken_clip_is_heard_on_the_mac_then_sent_or_filed() {
+    use ottospace_remote::wav;
+    let (_server, client, shell) = start();
+    let clip = wav::file(&[5; 1600]);
+    let voice = |path: &str, kind: &str, bytes: &[u8]| client.post_bytes(path, kind, bytes).unwrap();
+    // To a task: its words go as a message.
+    let (status, body) = voice("voice?task=1", "audio/wav", &clip);
+    assert_eq!(
+        (status, &body["text"], &body["task"], &body["created"]),
+        (200, &json!("heard 1600 samples"), &json!(1), &json!(false))
+    );
+    // Without one: a new task of them.
+    let (_, body) = voice("voice", "audio/x-wav; codecs=1", &clip);
+    assert_eq!((&body["task"], &body["created"]), (&json!(2), &json!(true)));
+    let sent = shell.lock().unwrap().sent.clone();
+    assert!(sent.contains(&Ask::Message { task: 1, text: "heard 1600 samples".into() }));
+    assert!(sent.contains(&Ask::NewTask { text: "heard 1600 samples".into(), repo: None }));
+    // Refused once heard: the words come back with the error, so the device keeps them.
+    let (status, body) = voice("voice?task=9", "audio/wav", &clip);
+    assert_eq!((status, &body["text"]), (404, &json!("heard 1600 samples")));
+    // Not WAV, the wrong format, too long, silent, or the recogniser missing: said, nothing sent.
+    let before = shell.lock().unwrap().sent.len();
+    assert_eq!(voice("voice", "application/json", &clip).0, 415);
+    assert_eq!(voice("voice", "audio/wav", b"RIFF....WAVEjunk").0, 400);
+    let mut stereo = clip.clone();
+    stereo[22] = 2;
+    assert_eq!(voice("voice", "audio/wav", &stereo).0, 422);
+    assert_eq!(voice("voice", "audio/wav", &wav::file(&vec![5; wav::MAX_SECONDS * 16_000 + 1])).0, 413);
+    assert_eq!(voice("voice", "audio/wav", &wav::file(&[0; 100])), (422, json!({ "error": "heard no words" })));
+    let (status, body) = voice("voice", "audio/wav", &wav::file(&[1]));
+    assert_eq!((status, body["error"].as_str()), (503, Some("the speech model is not installed")));
+    let asked = shell.lock().unwrap().sent[before..].iter().filter(|ask| **ask != Ask::Observe).count();
+    assert_eq!(asked, 0, "nothing reached the shell");
+    // A minute's body is read whole; any other route keeps its small limit.
+    let big = vec![b'x'; ottospace_remote::http::MAX_BODY + 1];
+    assert_eq!(client.post_bytes("tasks/1/message", "application/json", &big).unwrap().0, 413);
 }
 
 #[test]
@@ -131,6 +200,10 @@ fn the_socket_pushes_changes_with_a_terminals_screen_and_takes_input() {
     assert_eq!((reply["id"].as_u64(), reply["status"].as_u64()), (Some(1), Some(200)));
     events.send(&json!({ "op": "answer", "id": "a", "task": 1, "ticket": 6, "answers": [[0]] })).unwrap();
     assert_eq!(next_of(&mut events, "reply")["status"], 409);
+    events.send(&json!({ "op": "message", "id": 4, "task": 1, "text": "go on" })).unwrap();
+    assert_eq!(next_of(&mut events, "reply")["body"], json!({ "sent": true }));
+    events.send(&json!({ "op": "task", "id": 5, "text": "fix it" })).unwrap();
+    assert_eq!(next_of(&mut events, "reply")["body"], json!({ "task": 2 }));
     events.send(&json!({ "op": "shell", "id": 3 })).unwrap();
     assert_eq!(next_of(&mut events, "reply")["status"], 400);
     assert!(shell.lock().unwrap().sent.contains(&Ask::Input { pane: 5, text: "q".into() }));
@@ -144,7 +217,7 @@ fn a_stopped_server_closes_its_port() {
     drop(server);
     assert!(std::net::TcpStream::connect(addr).is_err(), "closed once dropped");
     // Its port is free at once: a restart (a setting changed) binds it again.
-    let config = Config { addrs: vec![addr], token: "s3cret".into(), epoch: "e2".into() };
+    let config = Config { addrs: vec![addr], token: "s3cret".into(), epoch: "e2".into(), transcribe: transcriber() };
     assert!(Server::start(config, channel().0, |_| {}).is_ok());
 }
 

@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, Read};
 
-/// The most bytes of a request's line and headers, and of its body.
+/// The most bytes of a request's line and headers, and of its body (a spoken clip's: `wav::MAX_BYTES`).
 pub const MAX_HEAD: usize = 16 << 10;
 pub const MAX_BODY: usize = 64 << 10;
 
@@ -21,8 +21,9 @@ impl Request {
     }
 }
 
-/// Reads one request. `Err`: the status to answer (400, 413, 431).
-pub fn read(from: &mut impl BufRead) -> Result<Request, u16> {
+/// Reads one request, its body at most `most` bytes by its line and headers. `Err`: the status to
+/// answer (400, 413, 431).
+pub fn read(from: &mut impl BufRead, most: impl FnOnce(&Request) -> usize) -> Result<Request, u16> {
     let mut head = 0;
     let mut line = |from: &mut dyn BufRead| -> Result<String, u16> {
         let mut bytes = Vec::new();
@@ -63,7 +64,7 @@ pub fn read(from: &mut impl BufRead) -> Result<Request, u16> {
         Some(n) => n.parse::<usize>().map_err(|_| 400u16)?,
         None => 0,
     };
-    if length > MAX_BODY {
+    if length > most(&request) {
         return Err(413);
     }
     request.body = vec![0; length];
@@ -96,6 +97,7 @@ pub fn reason(status: u16) -> &'static str {
         405 => "Method Not Allowed",
         409 => "Conflict",
         413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
         422 => "Unprocessable Content",
         426 => "Upgrade Required",
         431 => "Request Header Fields Too Large",
@@ -109,7 +111,7 @@ mod tests {
     use super::*;
 
     fn parse(text: &str) -> Result<Request, u16> {
-        read(&mut text.as_bytes())
+        read(&mut text.as_bytes(), |_| MAX_BODY)
     }
 
     #[test]
@@ -128,6 +130,10 @@ mod tests {
         assert_eq!(parse("GET /x HTTP/1.1\r\nContent-Length: 5\r\n\r\n{}"), Err(400));
         assert_eq!(parse("GET /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"), Err(400));
         assert_eq!(parse(&format!("GET /x HTTP/1.1\r\nContent-Length: {}\r\n\r\n", MAX_BODY + 1)), Err(413));
+        // A larger limit by its path: the body is read whole.
+        let big = format!("POST /big HTTP/1.1\r\nContent-Length: {}\r\n\r\n{}", MAX_BODY + 1, "a".repeat(MAX_BODY + 1));
+        let most = |r: &Request| if r.target == "/big" { 2 * MAX_BODY } else { MAX_BODY };
+        assert_eq!(read(&mut big.as_bytes(), most).map(|r| r.body.len()), Ok(MAX_BODY + 1));
         assert_eq!(parse(&format!("GET /{} HTTP/1.1\r\n\r\n", "a".repeat(MAX_HEAD))), Err(431));
     }
 

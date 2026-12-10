@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use crate::feed::Feed;
 use crate::http;
 use crate::route::{Route, route};
+use crate::wav;
 use crate::ws::{self, Message};
 
 /// What a device asks the shell for.
@@ -36,6 +37,17 @@ pub enum Ask {
     Input {
         pane: u32,
         text: String,
+    },
+    /// A message to a task's agent, as its composer sends one. `{"sent": true}`.
+    Message {
+        task: u32,
+        text: String,
+    },
+    /// A new task from `text` (and the repository named `repo`), as the new-task box files one.
+    /// `{"task": <id>}`.
+    NewTask {
+        text: String,
+        repo: Option<String>,
     },
     /// The digest now (`Feed::observe`).
     Observe,
@@ -62,12 +74,17 @@ impl Call {
     }
 }
 
+/// Turns a spoken clip's samples (16 kHz mono) into its words, or says why it cannot. Called on
+/// the connection's thread: it may take seconds.
+pub type Transcribe = Arc<dyn Fn(&[i16]) -> Result<String, String> + Send + Sync>;
+
 pub struct Config {
     /// Where to listen: loopback and the interfaces the user named.
     pub addrs: Vec<SocketAddr>,
     pub token: String,
     /// Made anew each time the listener starts: a device that saw another starts over.
     pub epoch: String,
+    pub transcribe: Transcribe,
 }
 
 /// The most connections at once, a WebSocket's included.
@@ -88,6 +105,7 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 struct Shared {
     token: String,
     epoch: String,
+    transcribe: Transcribe,
     calls: Sender<Call>,
     wake: Box<dyn Fn(bool) + Send + Sync>,
     feed: Mutex<Feed>,
@@ -142,6 +160,7 @@ impl Server {
         let shared = Arc::new(Shared {
             token: config.token,
             epoch: config.epoch,
+            transcribe: config.transcribe,
             calls,
             wake: Box::new(wake),
             feed: Mutex::new(Feed::default()),
@@ -214,13 +233,19 @@ fn serve(stream: TcpStream, shared: &Shared) {
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let Ok(mut out) = stream.try_clone() else { return };
     let mut reader = BufReader::new(Timed { stream, until: Some(Instant::now() + READ_TIMEOUT) });
-    let request = match http::read(&mut reader) {
+    // A spoken clip's body may be a minute of sound; any other, a little JSON.
+    let most = |request: &http::Request| match route(&request.method, &request.target, &shared.token) {
+        Ok(Route::Voice { .. }) => wav::MAX_BYTES,
+        _ => http::MAX_BODY,
+    };
+    let request = match http::read(&mut reader, most) {
         Ok(request) => request,
         Err(status) => return drop(out.write_all(&http::error(status))),
     };
     let reply = match route(&request.method, &request.target, &shared.token) {
         Err(status) => http::error(status),
         Ok(Route::Events) => return events(reader, out, &request, shared),
+        Ok(Route::Voice { task }) => voice(task, &request, shared),
         Ok(route) => respond(route, &request.body, shared),
     };
     let _ = out.write_all(&reply);
@@ -292,7 +317,65 @@ fn respond(route: Route, body: &[u8], shared: &Shared) -> Vec<u8> {
             Some(ask) => read(ask),
             None => http::error(400),
         },
+        Route::Message { task } => match json.as_ref().and_then(|v| message(task, v)) {
+            Some(ask) => read(ask),
+            None => http::error(400),
+        },
+        Route::NewTask => match json.as_ref().and_then(new_task) {
+            Some(ask) => read(ask),
+            None => http::error(400),
+        },
         Route::Events => http::error(426),
+        // Served by `voice`, its body not JSON.
+        Route::Voice { .. } => http::error(400),
+    }
+}
+
+/// `{"error": why}` with its status.
+fn said(status: u16, why: &str) -> Vec<u8> {
+    http::response(status, &json!({ "error": why }).to_string())
+}
+
+/// A spoken clip (`audio/wav`, 16 kHz mono 16-bit, a minute at most): its words, then a message
+/// to task `task`, or a new task. `{"text": "...", "task": 7, "created": false}`. Refused after it
+/// was heard, the error says the words too, so the device keeps them. The sound is dropped here.
+fn voice(task: Option<u32>, request: &http::Request, shared: &Shared) -> Vec<u8> {
+    let kind = request.header("content-type").and_then(|t| t.split(';').next()).map(str::trim);
+    let wav =
+        kind.is_some_and(|t| ["audio/wav", "audio/x-wav", "audio/wave"].iter().any(|k| t.eq_ignore_ascii_case(k)));
+    if !wav {
+        return said(415, "send the clip as audio/wav");
+    }
+    let samples = match wav::samples(&request.body) {
+        Ok(samples) => samples,
+        Err(wav::Refused::Malformed) => return said(400, "not a WAV file, or one cut short"),
+        Err(wav::Refused::Format(why)) => return said(422, &why),
+        Err(wav::Refused::TooLong) => return said(413, "the clip is over a minute"),
+    };
+    let heard = (shared.transcribe)(&samples);
+    drop(samples);
+    let text = match heard {
+        Ok(text) => text.trim().to_string(),
+        Err(why) => return said(503, &why),
+    };
+    if text.is_empty() {
+        return said(422, "heard no words");
+    }
+    let ask = match task {
+        Some(task) => Ask::Message { task, text: text.clone() },
+        None => Ask::NewTask { text: text.clone(), repo: None },
+    };
+    let seq = shared.seq();
+    match shared.ask(ask) {
+        Some(Reply::Json(200, body)) => {
+            let id = task.map(u64::from).or_else(|| body["task"].as_u64());
+            stamped(200, json!({ "text": text, "task": id, "created": task.is_none() }), seq, &shared.epoch)
+        }
+        Some(Reply::Json(status, mut body)) => {
+            body["text"] = text.into();
+            http::response(status, &body.to_string())
+        }
+        _ => http::response(503, &json!({ "error": http::reason(503), "text": text }).to_string()),
     }
 }
 
@@ -307,6 +390,20 @@ fn answer(task: u32, body: &Value) -> Option<Ask> {
 /// `{"text": "ls\r"}`.
 fn input(pane: u32, body: &Value) -> Option<Ask> {
     Some(Ask::Input { pane, text: body.get("text")?.as_str()?.to_string() })
+}
+
+/// `{"text": "rebase it"}`.
+fn message(task: u32, body: &Value) -> Option<Ask> {
+    Some(Ask::Message { task, text: body.get("text")?.as_str()?.to_string() })
+}
+
+/// `{"text": "fix the login", "repo": "app"}`, `repo` optional.
+fn new_task(body: &Value) -> Option<Ask> {
+    let repo = match body.get("repo") {
+        None | Some(Value::Null) => None,
+        Some(repo) => Some(repo.as_str()?.to_string()),
+    };
+    Some(Ask::NewTask { text: body.get("text")?.as_str()?.to_string(), repo })
 }
 
 /// The topics changed after `since`, waiting up to `wait_ms` for one. Another epoch, or a count
@@ -428,7 +525,8 @@ fn events(mut reader: BufReader<Timed>, mut out: TcpStream, request: &http::Requ
 }
 
 /// A device's message on the socket: `{"op": "answer", "id": 1, "task": 3, "ticket": 7,
-/// "answers": [[0]]}` or `{"op": "input", "id": 2, "pane": 5, "text": "ls\r"}`. Its reply:
+/// "answers": [[0]]}`, `{"op": "input", "id": 2, "pane": 5, "text": "ls\r"}`, `{"op": "message",
+/// "id": 3, "task": 3, "text": "go on"}` or `{"op": "task", "id": 4, "text": "fix it"}`. Its reply:
 /// `{"type": "reply", "id": 1, "status": 200, "body": {...}}`.
 fn device_message(text: &str, shared: &Shared) -> Value {
     let message: Value = serde_json::from_str(text).unwrap_or_default();
@@ -437,6 +535,8 @@ fn device_message(text: &str, shared: &Shared) -> Value {
     let ask = match message.get("op").and_then(Value::as_str) {
         Some("answer") => number("task").and_then(|task| answer(task, &message)),
         Some("input") => number("pane").and_then(|pane| input(pane, &message)),
+        Some("message") => number("task").and_then(|task| self::message(task, &message)),
+        Some("task") => new_task(&message),
         _ => None,
     };
     let (status, body) = match ask.map(|ask| shared.ask(ask)) {
