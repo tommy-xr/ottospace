@@ -942,8 +942,8 @@ impl Terminal {
 
     /// The live screen as a remote device draws it (`remote`), whatever the user scrolled back to:
     /// its size, its cursor, and each row as runs of text in a few tones (`remote::tone`), bold
-    /// and inverse. A row that hides a live pass is its hidden text (`lines`), plain. A wide
-    /// character is one character over two columns.
+    /// and inverse, blanks at its end left out. A row that hides a live pass is its hidden text
+    /// (`lines`), plain. A wide character is one character over two columns.
     pub fn remote_screen(&self) -> serde_json::Value {
         remote_screen_of(&self.term.lock())
     }
@@ -1142,6 +1142,14 @@ fn remote_screen_of<T>(term: &Term<T>) -> serde_json::Value {
         let shown = hidden.get(n).map_or("", String::as_str);
         if text.trim_end() != shown {
             return serde_json::json!([{ "text": shown }]);
+        }
+        // Blanks at the end are left out (a blank row is `[]`), but not inverse ones: they show.
+        while let Some(run) = runs.last_mut().filter(|run| !run.3) {
+            run.0.truncate(run.0.trim_end().len());
+            if !run.0.is_empty() {
+                break;
+            }
+            runs.pop();
         }
         let run = |(text, fg, bold, inverse): (String, &str, bool, bool)| {
             let mut run = serde_json::json!({ "text": text });
@@ -1658,7 +1666,7 @@ mod tests {
         let mut term = term(10, 3, "\x1b[1;31mERR\x1b[0m ok\r\n\x1b[2mdim\x1b[7mrev");
         let screen = remote_screen_of(&term);
         assert_eq!((screen["cols"].as_u64(), screen["rows"].as_u64()), (Some(10), Some(3)));
-        let row = serde_json::json!([{ "text": "ERR", "fg": "red", "bold": true }, { "text": " ok    " }]);
+        let row = serde_json::json!([{ "text": "ERR", "fg": "red", "bold": true }, { "text": " ok" }]);
         assert_eq!(screen["lines"][0], row);
         let dim = serde_json::json!({ "text": "dim", "fg": "dim" });
         let rev = serde_json::json!({ "text": "rev", "fg": "dim", "inverse": true });
@@ -1668,7 +1676,9 @@ mod tests {
         // Scrolled back by the user, the device still sees the live screen.
         print(&mut term, "\x1b[0m\r\na\r\nb\r\nc");
         term.scroll_display(GridScroll::Delta(2));
-        assert_eq!(remote_screen_of(&term)["lines"][2][0]["text"], "c         ");
+        let live = remote_screen_of(&term);
+        assert_eq!((&live["lines"][1][0]["text"], &live["lines"][2][0]["text"]), (&"b".into(), &"c".into()));
+        assert_eq!(remote_screen_of(&self::term(4, 2, "x"))["lines"][1], serde_json::json!([]), "a blank row");
         // A live pass reads as `lines` reads it.
         let dir = crate::pass::minted_dir("remote-screen");
         let live = crate::pass::Live::mint_in(dir.as_ref()).unwrap();
