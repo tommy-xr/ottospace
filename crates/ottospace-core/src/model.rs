@@ -14954,6 +14954,8 @@ mod tests {
             Action::OfferDismiss { window: 9 },
             Action::OfferList { pane: 1 },
             Action::OfferGone { window: 9 },
+            Action::RemoteAnswer { task: 1, ticket: 1, answers: vec![vec![0]] },
+            Action::RemoteInput { pane: 1, text: text() },
         ];
         let mut places: Vec<usize> = samples.iter().map(index).collect();
         places.sort_unstable();
@@ -15510,6 +15512,7 @@ mod tests {
                 m.update(Action::Split { axis: Right, kind: Kind::Empty });
                 sneak(&mut m, 3);
                 let refused = match action {
+                    Action::RemoteAnswer { .. } | Action::RemoteInput { .. } => Some(remote::REMOTES_ALONE),
                     Action::TaskNamed { .. } | Action::TaskNeeds { .. } | Action::TaskSummarized { .. }
                         if origin == Origin::Socket =>
                     {
@@ -15726,6 +15729,8 @@ mod tests {
                     // A count of the key that turned it on, say: no input to it.
                     Action::KeyUsed { .. } | Action::ResetKeyUse | Action::RestoreKeyUse { .. } => false,
                     Action::NoticeDismiss { .. } => false,
+                    // A device's alone: refused from anyone else.
+                    Action::RemoteAnswer { .. } | Action::RemoteInput { .. } => false,
                     // Of a feature off (`pane_tabs` in these tests): it does nothing.
                     _ if action.feature().is_some_and(|feature| !m.features.on(feature)) => false,
                     _ => origin == Origin::User,
@@ -24313,6 +24318,7 @@ mod tests {
                 m.update(Action::QuitAsked { running: vec![running(1, "sleep")] });
                 let user = origin == Origin::User;
                 let refused = match action {
+                    Action::RemoteAnswer { .. } | Action::RemoteInput { .. } => Some(remote::REMOTES_ALONE),
                     Action::TaskNamed { .. } | Action::TaskNeeds { .. } | Action::TaskSummarized { .. }
                         if origin == Origin::Socket =>
                     {

@@ -371,7 +371,8 @@ mod tests {
                 Feature::SuggestedReply,
                 Feature::WebConversation,
                 Feature::Changes,
-                Feature::DiffComments
+                Feature::DiffComments,
+                Feature::Remote
             ])
         );
         let three = Features::default().with(Feature::Routines, true);
@@ -387,10 +388,11 @@ mod tests {
                 .with(Feature::SuggestedReply, true)
                 .with(Feature::WebConversation, true)
                 .with(Feature::Changes, true)
-                .with(Feature::DiffComments, true),
+                .with(Feature::DiffComments, true)
+                .with(Feature::Remote, true),
             Features::all()
         );
-        let list = " diff_comments,changes,web_conversation,suggested_reply,skills,comment_anywhere,task_summaries,pane_tabs,task_names,ax_mode,place_box,routines ";
+        let list = " remote,diff_comments,changes,web_conversation,suggested_reply,skills,comment_anywhere,task_summaries,pane_tabs,task_names,ax_mode,place_box,routines ";
         assert_eq!(Features::parse_list(list).unwrap(), Features::all());
         assert_eq!(Features::parse_list("").unwrap(), Features(Vec::new()));
         assert_eq!(Features::parse_list("code_city,routines").unwrap(), Features(vec![Feature::Routines]));
@@ -439,7 +441,8 @@ mod tests {
                     ("suggested_reply", false),
                     ("web_conversation", false),
                     ("changes", false),
-                    ("diff_comments", false)
+                    ("diff_comments", false),
+                    ("remote", false)
                 ]
             );
             assert_eq!(m.palette.as_ref().map(|p| p.matches()), Some(Vec::new()), "flags, not commands");
@@ -464,7 +467,7 @@ mod tests {
         assert_eq!(wrong("routines", &yes), None);
         assert_eq!(
             wrong("bookmarks", &yes).unwrap(),
-            "\"bookmarks\" is not a feature: the features are routines, place_box, ax_mode, comment_anywhere, task_names, pane_tabs, task_summaries, skills, suggested_reply, web_conversation, changes, diff_comments"
+            "\"bookmarks\" is not a feature: the features are routines, place_box, ax_mode, comment_anywhere, task_names, pane_tabs, task_summaries, skills, suggested_reply, web_conversation, changes, diff_comments, remote"
         );
         assert_eq!(wrong("routines", &serde_json::json!("on")).unwrap(), "\"routines\" must be true or false");
         assert!(retired("tabs", &["tabs"]).unwrap().contains("stable now") && retired("marks", RETIRED).is_some());

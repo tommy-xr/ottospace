@@ -5318,7 +5318,9 @@ impl Run {
         let task_held_before = m.task_spaces_held(origin);
 
         // An action of a feature that is off changes nothing at all, whoever sent it.
-        let gated = m.disabled(&action).map(|_| format!("{m:?}"));
+        // Of a feature off, or a device's action from anyone else: no move at all.
+        let foreign = crate::model::remote::refusal(&action, origin) == Some(crate::model::remote::REMOTES_ALONE);
+        let gated = (m.disabled(&action).is_some() || foreign).then(|| format!("{m:?}"));
         let listed_flags: Vec<(Feature, bool)> =
             m.palette.iter().flat_map(|p| p.feature_matches()).map(|c| (c.feature, c.on)).collect();
         let key_use = m.key_use.clone();
@@ -5892,6 +5894,10 @@ impl Run {
         // editor took the drawer from the transcript.
         // Nor tabs in panes off moving the keyed conversation into the drawer: it hides the transcript.
         let keyed_unpaned = m.unpaned(paned_was.as_ref()) && m.talk.as_ref().is_some_and(|talk| talk.keys);
+        // Nor the transcript shown over the left rail as tabs in panes go off: it would open the
+        // drawer by the way, so it folds, kept to open again (seed 1622).
+        let unleft =
+            matches!(action, Action::SetFeatures { .. }) && m.folded == Some(crate::model::rail::Folded::Transcript);
         if let (of, Some(item)) = &rail_before
             && origin != Origin::User
             && m.space() == of
@@ -5899,6 +5905,7 @@ impl Run {
             && m.compose.is_none()
             && m.editing.is_none()
             && !keyed_unpaned
+            && !unleft
         {
             ensure!(m.rail_selected() == Some(*item), "{origin:?}'s {action:?} moved the rail from {item:?}");
         }
@@ -6227,7 +6234,8 @@ impl Run {
         }
         // What the shell says beside the core, every few steps: the app's failure, or a line
         // cleared, by whoever's step it was. A client's never covers or clears the user's, and
-        // clears no timer's; any other failure of the app shows.
+        // clears no timer's; any other failure of the app shows. A device's step says nothing on
+        // the bar: its reply answers it.
         let (stood, by) = (self.held.clone(), origin);
         let failed = crate::notice::Notice { kind: crate::notice::said(false, true, by), text: "no shell".into() };
         let now = match self.steps.len() % 5 {
@@ -6235,7 +6243,7 @@ impl Run {
             1 => Some(None),
             _ => None,
         };
-        if let Some(now) = now {
+        if let Some(now) = now.filter(|_| !matches!(by, Origin::Remote(_))) {
             self.held = stood.after(now.clone(), by);
             let theirs = |of| stood.said.is_some() && stood.by == Some(of);
             let kept = by == Origin::Socket && (theirs(Origin::User) || (now.is_none() && theirs(Origin::System)));
@@ -12620,6 +12628,21 @@ fn seed_408_a_session_over_home_has_its_agent_chip() {
         Action::SetSessions { found: vec![found("s1", 999000), found("s2", 5)], day: 0 }.sent_by(Origin::User),
         Action::SessionOpen { runner: "claude".into(), id: "s2".into() }.sent_by(Origin::User),
         Action::SessionHide { runner: "claude".into(), id: "s2".into() }.sent_by(Origin::User),
+    ])
+    .unwrap();
+}
+/// Seed 1622: tabs in panes turned off by a timer, the transcript shown over the left rail: it
+/// folds rather than open the drawer by the way, and the rail is not the step's to keep.
+#[test]
+fn tabs_in_panes_off_folds_the_transcript_over_the_left_rail() {
+    replay(&[
+        Action::ListenAvailable { on: true }.sent_by(Origin::System),
+        Action::Adopt { kind: Kind::Terminal, beside: None, seen: None }.sent_by(Origin::User),
+        Action::ListenShow { on: true }.sent_by(Origin::User),
+        set_features(&["place_box", "comment_anywhere", "pane_tabs", "task_summaries", "skills", "changes"])
+            .sent_by(Origin::System),
+        set_features(&["place_box", "ax_mode", "comment_anywhere", "task_summaries", "web_conversation", "changes"])
+            .sent_by(Origin::System),
     ])
     .unwrap();
 }
