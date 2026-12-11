@@ -553,7 +553,7 @@ custom headers.
   not the Mac's composer, so a start that fails leaves it there. An agent that is stopping
   refuses it (`409`): nothing restarts one for a device. A task's **Send now** is what its queue's
   Send now (⌘↵ on an empty composer) does on the Mac, for the task the device names, shown there or
-  not: the whole queue as one message now, a held one too (`held`: the queue waiting for the
+  not: the whole queue as one message now (as many as fit five images; the rest stay queued), a held one too (`held`: the queue waiting for the
   user's ↵), into the running turn where its runner takes messages mid-turn (Claude Code and Codex
   do), else the turn stopped and the message first in the queue, sent once it has; idle, sent at
   once. Only where the Mac would offer it: its agent runs (a message starts one; Send now does
@@ -600,7 +600,7 @@ true at) and `epoch` (random, made each time the listener starts). Errors are
 `{"error": "..."}` with `400` bad body or no text (or a broken WAV: cut short, half a sample), `403` no `control`, `404` no such thing or
 wrong token, `405` wrong method, `409` stale card (or a message the task cannot take: done, run
 in a terminal, its session at work elsewhere, its agent stopping, its queue full; or a Send now
-it cannot take: its queue empty, its agent stopping or not running, a question waiting), `413`/`431` too large, `415` a clip
+it cannot take: its queue empty, run in a terminal, its agent stopping or not running, a question waiting), `413`/`431` too large, `415` a clip
 not `audio/wav`, `422` answers that do not fit (a clip of another format, a repository not listed,
 no title, no words heard), `426` the socket without an upgrade, `503` the app did not answer in
 5 s (a new task whose line is read later than that is not filed: the device may send it
@@ -702,7 +702,7 @@ GET changes?since=3&wait=20000
   `magenta`, `cyan`; none is the default), `bold`, `inverse`. Blanks at a row's end are left out
   (a blank row is `[]`). A wide character is one character over two columns. A row that shows a
   live pass reads `PASS=[hidden]`, plain, as on the Mac.
-- A task's `queued` is how many messages wait in its queue: what its Send now would send.
+- A task's `queued` is how many messages wait in its queue: what its Send now sends.
 - `repos` are read again for each new task, as the socket's `task_new` does; a change moves
   `tasks`.
 - Topics: `tasks`, `cards`, `conversation/<task>`, `workspace/<task>`, `terminal/<pane>`, for

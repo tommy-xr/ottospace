@@ -383,10 +383,17 @@ impl Workspace {
                     Ok(count) => count,
                     Err(why) => return refused(why),
                 };
+                // Checked again as it is carried out (a tick may come first): what it did is the reply.
                 // Into the turn, or the turn stopped for it: it goes first once that ends.
                 let effects = self.dispatch(Action::RemoteQueueSend { task }, Origin::Remote(grants), window, cx);
                 let stopped = effects.iter().any(|effect| matches!(effect, Effect::AgentInterrupt { .. }));
-                ok(json!({ "sent": true, "count": count, "stopped": stopped }))
+                let sent = effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::AgentSend { .. } | Effect::AgentSendWith { .. }));
+                match sent || stopped {
+                    true => ok(json!({ "sent": true, "count": count, "stopped": stopped })),
+                    false => refused(self.model.remote_queue_send_check(task).err().unwrap_or(Refused::NothingQueued)),
+                }
             }
             // Answered as the reader's call comes back (`remote_file`).
             Ask::NewTask { .. } => said(500, "a new task is filed by `remote_file`"),

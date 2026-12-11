@@ -103,7 +103,7 @@ pub struct TaskRow {
     pub runner: Option<String>,
     /// What its native agent does now: the call it waits on, `Working`, or null while no turn runs.
     pub doing: Option<String>,
-    /// How many messages wait in its queue: what a Send now sends (`POST tasks/<id>/queue/send`).
+    /// How many messages wait in its queue (`POST tasks/<id>/queue/send` sends them).
     pub queued: usize,
     /// The ticket of the question card it waits on, if one.
     pub card: Option<u64>,
@@ -470,24 +470,22 @@ impl Model {
     }
 
     /// Whether a device's Send now on task `task`'s queue would be taken, as the queue's own on
-    /// the Mac (`queue_sends`): how many of its messages would go.
+    /// the Mac (`queue_sends` decides): how many of its messages would go, else why not.
     pub fn remote_queue_send_check(&self, task: TaskId) -> Result<usize, Refused> {
         self.tasks.live(task).ok_or(Refused::NotFound)?;
         let subject = Subject::Task(task);
-        if self.queue_of(&subject).is_empty() {
-            return Err(Refused::NothingQueued);
+        let count = self.queue_send_count(&subject);
+        if count > 0 {
+            return Ok(count);
         }
-        if self.is_ending(&subject) {
-            return Err(Refused::Stopping);
-        }
-        let Some(chat) = self.chat(&subject).filter(|chat| chat.transcript.live) else {
-            let terminal = self.talk_view(&subject) != transcript::View::Native;
-            return Err(if terminal { Refused::Terminal } else { Refused::NotRunning });
-        };
-        if !chat.transcript.cards.is_empty() {
-            return Err(Refused::Asking);
-        }
-        Ok(self.queue_send_count(&subject))
+        let live = self.chat(&subject).is_some_and(|chat| chat.transcript.live);
+        Err(match () {
+            _ if self.queue_of(&subject).is_empty() => Refused::NothingQueued,
+            _ if self.is_ending(&subject) => Refused::Stopping,
+            _ if !live && self.talk_view(&subject) != transcript::View::Native => Refused::Terminal,
+            _ if !live => Refused::NotRunning,
+            _ => Refused::Asking,
+        })
     }
 
     /// Task `task`'s agent started (or its session gone on with) if it does not run, as the
