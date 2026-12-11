@@ -250,6 +250,9 @@ fn refused(why: Refused) -> Reply {
         Refused::Stopping => said(409, "its agent is stopping: ask again once it has"),
         Refused::Full => said(409, "its queue is full"),
         Refused::Done => said(409, "the task is done: open it on the Mac to go on"),
+        Refused::NothingQueued => said(409, "its queue is empty: nothing to send"),
+        Refused::NotRunning => said(409, "its agent does not run: a message starts it"),
+        Refused::Asking => said(409, "a question waits: answer it first"),
     }
 }
 
@@ -373,6 +376,17 @@ impl Workspace {
                 }
                 self.dispatch(Action::RemoteMessage { task, text }, Origin::Remote(grants), window, cx);
                 ok(json!({ "sent": true }))
+            }
+            Ask::QueueSend { .. } if !grants.answer => said(403, "answering is off"),
+            Ask::QueueSend { task } => {
+                let count = match model.remote_queue_send_check(task) {
+                    Ok(count) => count,
+                    Err(why) => return refused(why),
+                };
+                // Into the turn, or the turn stopped for it: it goes first once that ends.
+                let effects = self.dispatch(Action::RemoteQueueSend { task }, Origin::Remote(grants), window, cx);
+                let stopped = effects.iter().any(|effect| matches!(effect, Effect::AgentInterrupt { .. }));
+                ok(json!({ "sent": true, "count": count, "stopped": stopped }))
             }
             // Answered as the reader's call comes back (`remote_file`).
             Ask::NewTask { .. } => said(500, "a new task is filed by `remote_file`"),

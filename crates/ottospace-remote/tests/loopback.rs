@@ -31,7 +31,9 @@ fn answer(shell: &mut Shell, ask: Ask) -> Reply {
         }
         Ask::Tasks => Reply::Json(
             200,
-            json!({ "tasks": [{ "id": 1, "title": "Rebase", "version": shell.tasks, "card": 7 }], "repos": ["app"] }),
+            json!({ "tasks": [{ "id": 1, "title": "Rebase", "version": shell.tasks, "card": 7, "queued": 2 },
+                              { "id": 3, "title": "Docs", "queued": 0 }],
+                    "repos": ["app"] }),
         ),
         Ask::Cards => Reply::Json(
             200,
@@ -48,6 +50,8 @@ fn answer(shell: &mut Shell, ask: Ask) -> Reply {
         Ask::Input { pane: 5, .. } => Reply::Json(200, json!({ "typed": true })),
         Ask::Message { task: 1, .. } => Reply::Json(200, json!({ "sent": true })),
         Ask::Message { .. } => Reply::Json(404, json!({ "error": "not found" })),
+        Ask::QueueSend { task: 1 } => Reply::Json(200, json!({ "sent": true, "count": 2, "stopped": false })),
+        Ask::QueueSend { task: 3 } => Reply::Json(409, json!({ "error": "its queue is empty: nothing to send" })),
         Ask::NewTask { .. } => Reply::Json(200, json!({ "task": 2 })),
         _ => Reply::Json(404, json!({ "error": "Not Found" })),
     }
@@ -96,6 +100,8 @@ fn secretary(given: Arc<Mutex<String>>) -> ottospace_remote::say::Secretary {
             "1900" => Ok(r#"{"action":"open","task":1}"#.into()),
             "2000" => Ok(r#"{"action":"reply","task":1,"text":"It has two conflicts."}"#.into()),
             "2200" => Ok(r#"{"action":"message","task":42,"text":"made up"}"#.into()),
+            "2300" => Ok(r#"{"action":"send","task":1}"#.into()),
+            "2400" => Ok(r#"{"action":"send","task":3}"#.into()),
             _ => Err("the model is down".into()),
         }
     })
@@ -157,6 +163,37 @@ fn a_message_and_a_new_task_reach_the_shell() {
     let sent = shell.lock().unwrap().sent.clone();
     assert!(sent.contains(&Ask::Message { task: 1, text: "go on".into() }));
     assert!(sent.contains(&Ask::NewTask { text: "fix it".into(), repo: Some("app".into()) }));
+}
+
+#[test]
+fn a_queues_send_now_reaches_the_shell_on_its_path_and_the_socket() {
+    let (_server, client, shell) = start();
+    // No body: the path names it all.
+    assert_eq!(
+        client.post("tasks/1/queue/send", &json!({})).unwrap(),
+        (200, json!({ "sent": true, "count": 2, "stopped": false, "seq": 0, "epoch": "e1" }))
+    );
+    assert_eq!(client.post_bytes("tasks/1/queue/send", "application/json", b"").unwrap().0, 200);
+    let (status, body) = client.post("tasks/3/queue/send", &json!({})).unwrap();
+    assert_eq!((status, body["error"].as_str()), (409, Some("its queue is empty: nothing to send")));
+    assert_eq!(client.post("tasks/9/queue/send", &json!({})).unwrap().0, 404);
+    assert_eq!(client.get("tasks/1/queue/send").unwrap().0, 405);
+    let mut events = client.events().unwrap();
+    next_of(&mut events, "hello");
+    events.send(&json!({ "op": "send", "id": 6, "task": 1 })).unwrap();
+    let reply = next_of(&mut events, "reply");
+    assert_eq!((&reply["id"], &reply["status"], &reply["body"]["count"]), (&json!(6), &json!(200), &json!(2)));
+    let sends = asks(&shell).into_iter().filter(|ask| matches!(ask, Ask::QueueSend { .. })).collect::<Vec<_>>();
+    assert_eq!(
+        sends,
+        [
+            Ask::QueueSend { task: 1 },
+            Ask::QueueSend { task: 1 },
+            Ask::QueueSend { task: 3 },
+            Ask::QueueSend { task: 9 },
+            Ask::QueueSend { task: 1 }
+        ]
+    );
 }
 
 #[test]
@@ -274,6 +311,26 @@ fn a_said_clip_is_routed_by_the_secretary_and_held_for_its_cancel() {
     assert_eq!((&reply["action"], &reply["text"]), (&json!("reply"), &json!("It has two conflicts.")));
     thread::sleep(hold);
     assert_eq!(writes(&shell).len(), before);
+
+    // A Send now: held, then carried out by the queue route's ask.
+    let (_, body) = say("say?focus=1", 2300);
+    assert_eq!(
+        (&body["action"], &body["target"], &body["title"], &body["text"], &body["commitsIn"]),
+        (&json!("send"), &json!(1), &json!("Rebase"), &json!(null), &json!(1.5))
+    );
+    assert!(given.lock().unwrap().contains(r#""queued":2"#), "the model sees each queue's size");
+    thread::sleep(hold);
+    assert_eq!(writes(&shell)[before..], [Ask::QueueSend { task: 1 }]);
+    let carried = state(&body["id"]);
+    assert_eq!((&carried["state"], &carried["result"]["body"]["count"]), (&json!("carried_out"), &json!(2)));
+    // To an empty queue: told so, nothing held or sent.
+    let (_, body) = say("say?focus=3", 2400);
+    assert_eq!(
+        (&body["action"], &body["target"], &body["text"], &body["id"]),
+        (&json!("reply"), &json!(3), &json!(ottospace_remote::say::NOTHING_QUEUED), &json!(null))
+    );
+    thread::sleep(hold);
+    assert_eq!(writes(&shell).len(), before + 1);
 }
 
 #[test]
@@ -308,7 +365,7 @@ fn a_said_action_needs_its_routes_grant() {
     let (_server, client, shell, _) = start_said();
     shell.lock().unwrap().read_only = true;
     let say = |path: &str, samples: usize| client.post_bytes(path, "audio/wav", &wav::file(&vec![5; samples])).unwrap();
-    for samples in [1600, 1700, 1800] {
+    for samples in [1600, 1700, 1800, 2300] {
         let (status, body) = say("say", samples);
         assert_eq!((status, &body["heard"]), (403, &json!(format!("heard {samples} samples"))), "{body}");
     }
