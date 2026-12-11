@@ -34,8 +34,8 @@ pub(crate) struct Listener {
     failed: Option<Wanted>,
     /// The addresses wanted, and when they were read.
     read: Option<(Instant, Vec<SocketAddr>)>,
-    /// New tasks waiting on the tags reader (`Ask::NewTask`): its call number, and the device's reply.
-    filing: Vec<(u64, Sender<Reply>)>,
+    /// New tasks waiting on the tags reader (`Ask::NewTask`): its call number, and the device's call.
+    filing: Vec<(u64, Call)>,
 }
 
 struct Running {
@@ -222,8 +222,8 @@ impl Listener {
         !self.filing.is_empty()
     }
 
-    /// The device waiting on the reader's call `call`, if one is: its new task's line was read.
-    pub(crate) fn filed(&mut self, call: u64) -> Option<Sender<Reply>> {
+    /// The device's call waiting on the reader's call `call`, if one is: its new task's line was read.
+    pub(crate) fn filed(&mut self, call: u64) -> Option<Call> {
         let at = self.filing.iter().position(|(number, _)| *number == call)?;
         Some(self.filing.remove(at).1)
     }
@@ -245,6 +245,7 @@ fn refused(why: Refused) -> Reply {
         Refused::Empty => said(400, "no text"),
         Refused::Terminal => said(409, "its conversation runs in a terminal: type there"),
         Refused::NoAgent => said(409, "its agent cannot start here: its session is at work elsewhere"),
+        Refused::Stopping => said(409, "its agent is stopping: ask again once it has"),
         Refused::Full => said(409, "its queue is full"),
         Refused::Done => said(409, "the task is done: open it on the Mac to go on"),
     }
@@ -260,7 +261,7 @@ impl Workspace {
         // One the device gave up on is not carried out late (`Call::expired`).
         for call in calls.into_iter().filter(|call| !call.expired()) {
             match call.ask {
-                Ask::NewTask { text, repo } => self.remote_file(text, repo, call.reply),
+                Ask::NewTask { .. } => self.remote_file(call),
                 ask => drop(call.reply.send(self.remote_reply(ask, window, cx))),
             }
         }
@@ -268,18 +269,23 @@ impl Workspace {
 
     /// A device's new task: its line (`>repo` first, if it names one) read by the tags reader as
     /// the new-task box's is; filed when the read comes back (`remote_filed`).
-    fn remote_file(&mut self, text: String, repo: Option<String>, reply: Sender<Reply>) {
+    fn remote_file(&mut self, call: Call) {
+        let Ask::NewTask { text, repo } = &call.ask else { return };
+        let (text, repo) = (text.clone(), repo.clone());
+        // A repository cloned since the last scan is named, as the socket's `task_new` reads it.
+        self.model.update(Action::SetRepos { repos: crate::repos::scan() }.sent_by(Origin::System));
+        let repos = self.model.remote_repos();
         let refusal = match (&repo, &self.tags) {
             _ if !self.remote.grants().start => Some(said(403, "starting tasks is off")),
             _ if text.trim().is_empty() => Some(said(400, "no text")),
-            (Some(name), _) if !self.model.repo_names().any(|(n, _)| n.eq_ignore_ascii_case(name)) => {
+            (Some(name), _) if !repos.iter().any(|n| n.eq_ignore_ascii_case(name)) => {
                 Some(said(422, "no repository of that name: `GET tasks` lists them under `repos`"))
             }
             (_, None) => Some(said(503, "tags cannot be read: the reader did not start")),
             _ => None,
         };
         if let Some(refusal) = refusal {
-            return drop(reply.send(refusal));
+            return drop(call.reply.send(refusal));
         }
         let line = match repo {
             Some(name) => format!(">{} {text}", compose::escape(&name)),
@@ -289,7 +295,7 @@ impl Workspace {
         let job = tags::Job { call: self.calls, repo: self.model.draft_repo(&line), line, typing: None, names: true };
         if let Some(reader) = &self.tags {
             reader.ask(job);
-            self.remote.filing.push((self.calls, reply));
+            self.remote.filing.push((self.calls, call));
         }
     }
 
@@ -319,11 +325,7 @@ impl Workspace {
                 "read": grants.read, "answer": grants.answer, "start": grants.start, "control": grants.control
             } })),
             // The names a new task's `repo` takes, as the box's `>` picker lists them.
-            Ask::Tasks => {
-                let mut repos: Vec<&str> = model.repo_names().map(|(name, _)| name).collect();
-                repos.dedup();
-                ok(json!({ "tasks": model.remote_tasks(), "repos": repos }))
-            }
+            Ask::Tasks => ok(json!({ "tasks": model.remote_tasks(), "repos": model.remote_repos() })),
             Ask::Cards => ok(json!({ "cards": model.remote_cards() })),
             Ask::Conversation(task) => {
                 model.remote_conversation(task).map_or(refused(Refused::NotFound), |c| ok(json!(c)))

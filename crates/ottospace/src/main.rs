@@ -3017,9 +3017,12 @@ impl Workspace {
                 cx.notify();
                 continue;
             }
-            if let Some(reply) = self.remote.filed(call) {
-                let known = compose::Known { names: names.unwrap_or_default(), paths, entries: Vec::new() };
-                self.remote_filed(reply, line, known, window, cx);
+            if let Some(asked) = self.remote.filed(call) {
+                // Read too late: the device was told 503 and may ask again, so nothing is filed.
+                if !asked.expired() {
+                    let known = compose::Known { names: names.unwrap_or_default(), paths, entries: Vec::new() };
+                    self.remote_filed(asked.reply, line, known, window, cx);
+                }
                 continue;
             }
             let Some(at) = self.filing.iter().position(|(number, _, _)| *number == call) else { continue };

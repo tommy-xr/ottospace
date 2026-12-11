@@ -68,6 +68,8 @@ pub enum Refused {
     Terminal,
     /// The task's agent cannot start here: its session is at work elsewhere, say.
     NoAgent,
+    /// The task's agent is stopping: nothing restarts it for a device. Ask again once it has.
+    Stopping,
     /// The task's queue has no room for it.
     Full,
     /// The task is done: only the user opens it again.
@@ -247,6 +249,15 @@ impl Model {
         (chat.transcript.live && chat.form().is_some()).then_some(front.ticket)
     }
 
+    /// The names a device's new task may take as its `repo`: the listed repositories and their
+    /// worktrees, as the box's `>` picker lists them, each once.
+    pub fn remote_repos(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.repo_names().map(|(name, _)| name.to_string()).collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
     /// The Tasks inbox, in its order and groups.
     pub fn remote_tasks(&self) -> Vec<TaskRow> {
         let row = |(group, task): (Group, &crate::tasks::Task)| TaskRow {
@@ -296,7 +307,8 @@ impl Model {
         self.tasks.get(task)?;
         let Some(chat) = self.chat(&Subject::Task(task)) else {
             let queued = self.remote_waiting(None, task);
-            let (draft, held, entries) = (String::new(), false, Vec::new());
+            // A queue read back after a restart is held (`new_chat`).
+            let (draft, held, entries) = (String::new(), !queued.is_empty(), Vec::new());
             return Some(Conversation { task, native: false, live: false, doing: None, entries, draft, queued, held });
         };
         let items: Vec<&transcript::Item> = chat.transcript.items().collect();
@@ -389,8 +401,10 @@ impl Model {
     /// What a device can see change, by topic: `tasks`, `cards`, `conversation/<task>`,
     /// `workspace/<task>`, each with a value that changes when it does. Terminals are the shell's.
     pub fn remote_digest(&self) -> Vec<(String, u64)> {
-        let mut topics =
-            vec![("tasks".to_string(), hash(&self.remote_tasks())), ("cards".into(), hash(&self.remote_cards()))];
+        let mut topics = vec![
+            ("tasks".to_string(), hash(&(self.remote_tasks(), self.remote_repos()))),
+            ("cards".into(), hash(&self.remote_cards())),
+        ];
         for (_, task) in self.task_inbox() {
             let chat = self.chat(&Subject::Task(task.id)).map(|chat| {
                 let t = &chat.transcript;
@@ -415,8 +429,8 @@ impl Model {
         if form.fits(answers) { Ok(()) } else { Err(Refused::Invalid) }
     }
 
-    /// Whether a device's message `text` to task `task`'s agent would be taken: sent, queued, or
-    /// held for its start.
+    /// Whether a device's message `text` to task `task`'s agent would be taken: sent, or queued
+    /// for its turn or its start.
     pub fn remote_message_check(&self, task: TaskId, text: &str) -> Result<(), Refused> {
         if self.tasks.live(task).ok_or(Refused::NotFound)?.state == State::Done {
             return Err(Refused::Done);
@@ -428,8 +442,10 @@ impl Model {
         if self.talk_view(&subject) != transcript::View::Native {
             return Err(Refused::Terminal);
         }
-        let runs = self.talk_live(&subject) || self.is_ending(&subject);
-        if !runs && self.agent_start(&subject).is_none() {
+        if self.is_ending(&subject) {
+            return Err(Refused::Stopping);
+        }
+        if !self.talk_live(&subject) && self.agent_start(&subject).is_none() {
             return Err(Refused::NoAgent);
         }
         let used: usize = self.queue_of(&subject).iter().map(|queued| queued.text.chars().count()).sum();
@@ -482,7 +498,7 @@ impl Model {
                 if self.remote_message_check(task, &text).is_err() {
                     return;
                 }
-                self.send_or_hold(&Subject::Task(task), text, effects);
+                self.send_or_queue(&Subject::Task(task), text, effects);
                 self.remote_start(task, effects);
             }
             Action::RemoteTask { line, known } => {
@@ -687,11 +703,38 @@ mod tests {
         // No drawer, no space, no tab: the user's view stays.
         assert_eq!((m.talk.is_none(), m.space(), m.tabs.len()), (true, &space, tabs));
         let view = m.remote_conversation(1).unwrap();
-        assert_eq!(view.queued, vec![Waiting { id: None, text: "and test it".into() }]);
-        // Started: the task is asked first, then the message that waited goes.
+        assert_eq!(view.queued.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["and test it"]);
+        assert!(view.queued[0].id.is_some() && !view.held, "in the task's queue, not the Mac's composer");
+        // Started: the task is asked first; its turn ends, then the message that waited goes.
+        let subject = Subject::Task(1);
         let effects =
-            m.update(Action::AgentStarted { task: Subject::Task(1), session: None, at: 1 }.sent_by(Origin::System));
-        assert_eq!(effects, vec![Effect::AgentSend { task: Subject::Task(1), text: "and test it".into() }]);
+            m.update(Action::AgentStarted { task: subject.clone(), session: None, at: 1 }.sent_by(Origin::System));
+        assert_eq!(effects, vec![], "the task's own turn first");
+        let finished = Event::TurnFinished { outcome: crate::transcript::Outcome::Completed };
+        let effects = m.update(
+            Action::AgentEvents { task: subject.clone(), events: vec![finished], at: 2 }.sent_by(Origin::System),
+        );
+        assert!(effects.contains(&Effect::AgentSend { task: subject, text: "and test it".into() }), "{effects:?}");
+        assert!(m.remote_conversation(1).unwrap().queued.is_empty());
+        assert!(m.chat(&Subject::Task(1)).is_some_and(|chat| chat.draft.text().is_empty()));
+    }
+
+    #[test]
+    fn a_device_does_not_message_an_agent_that_is_stopping() {
+        let mut m = Model::default();
+        m.update(Action::TaskAdd {
+            title: "Rebase it".into(),
+            priority: 3,
+            state: State::Triaged,
+            tab: None,
+            assign: Default::default(),
+        });
+        crate::model::tests::started(&mut m, Action::TaskTalk { id: 1 });
+        let subject = Subject::Task(1);
+        m.update(Action::AgentStarted { task: subject.clone(), session: None, at: 1 }.sent_by(Origin::System));
+        m.ending.push(subject);
+        assert_eq!(m.remote_message_check(1, "go"), Err(Refused::Stopping));
+        assert_eq!(m.update(message(1, "go").sent_by(Origin::Remote(ALL))), vec![]);
         assert!(m.remote_conversation(1).unwrap().queued.is_empty());
     }
 

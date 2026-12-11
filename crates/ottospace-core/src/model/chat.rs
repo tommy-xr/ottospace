@@ -597,21 +597,15 @@ impl Model {
     }
 
     /// `text` to `subject`'s agent as ↵ in its composer sends it, the composer untouched (a remote
-    /// device's): to a live agent as `send_message`; to one stopping or not running, it waits for
-    /// the start, behind any queued (as `TalkSend` keeps it). The caller starts one not running.
-    pub(super) fn send_or_hold(&mut self, subject: &Subject, text: String, effects: &mut Vec<Effect>) {
-        let ending = self.is_ending(subject);
-        if !ending && self.chat(subject).is_some_and(|chat| chat.transcript.live) {
+    /// device's): to a live agent as `send_message`; else last in its task's queue, sent once the
+    /// caller's start makes it idle. The queue, not the composer, keeps it if the start fails.
+    pub(super) fn send_or_queue(&mut self, subject: &Subject, text: String, effects: &mut Vec<Effect>) {
+        if self.chat(subject).is_some_and(|chat| chat.transcript.live) {
             self.send_message(subject, text, effects);
             return;
         }
         self.keep_chat(subject);
-        let first = self.queue_of(subject).is_empty() && self.chat(subject).is_some_and(|chat| chat.queued.is_none());
-        if first {
-            if let Some(chat) = self.chat_mut(subject) {
-                chat.queued = Some(text);
-            }
-        } else if self.enqueue(subject, text, Vec::new(), effects) && !ending {
+        if self.enqueue(subject, text, Vec::new(), effects) {
             // Asked to go on: the queue read back at a restart goes with it, as `TalkSend` lets it.
             if let Some(chat) = self.chat_mut(subject) {
                 chat.held = false;

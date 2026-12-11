@@ -548,8 +548,10 @@ custom headers.
   `changes` or holds the WebSocket. Both say which topics changed; it reads those again.
 - **Talking to tasks** (2026-12-10, for peripatos's voice): a message to a task's agent is what
   ↵ in its composer does, the composer on the Mac untouched: sent now if the agent is idle,
-  queued while a turn runs or a card waits, held for the start of one that does not run (which
-  it is then). A new task is what the new-task box's ↵ does: the line read for its tags, a long
+  queued while a turn runs or a card waits, and queued for the start of one that does not run
+  (which it is then; a new session's own first turn goes first). It waits in the task's queue,
+  not the Mac's composer, so a start that fails leaves it there. An agent that is stopping
+  refuses it (`409`): nothing restarts one for a device. A new task is what the new-task box's ↵ does: the line read for its tags, a long
   first line cut into the title and asked whole, the agent started. Neither changes what the
   Mac shows: no drawer, space, tab or focus; and neither makes a worktree (only the user's ↵ does).
 - **Speech** on the Mac: a device sends a clip (WAV, 16 kHz mono 16-bit, a minute at most) and
@@ -587,12 +589,13 @@ off; WireGuard carries everything, and only the owner's tailnet devices reach th
 
 **Routes.** Every path starts `/v1/<token>/`. Every JSON reply adds `seq` (the change count it is
 true at) and `epoch` (random, made each time the listener starts). Errors are
-`{"error": "..."}` with `400` bad body or no text, `403` no `control`, `404` no such thing or
+`{"error": "..."}` with `400` bad body or no text (or a broken WAV: cut short, half a sample), `403` no `control`, `404` no such thing or
 wrong token, `405` wrong method, `409` stale card (or a message the task cannot take: done, run
-in a terminal, its session at work elsewhere, its queue full), `413`/`431` too large, `415` a clip
+in a terminal, its session at work elsewhere, its agent stopping, its queue full), `413`/`431` too large, `415` a clip
 not `audio/wav`, `422` answers that do not fit (a clip of another format, a repository not listed,
 no title, no words heard), `426` the socket without an upgrade, `503` the app did not answer in
-5 s, or the recogniser could not hear (the model missing, say). A clip refused after it was heard
+5 s (a new task whose line is read later than that is not filed: the device may send it
+again), or the recogniser could not hear (the model missing, say). A clip refused after it was heard
 says its `text` beside the error, so the device keeps the words.
 
 | Route | Gives or does |
@@ -631,7 +634,7 @@ GET tasks/1/conversation
   {"kind":"tool","tool":"Bash","label":"cargo test","state":"running"},
   {"kind":"note","text":"..."},
   {"kind":"notice","notice":{"notice":"interrupted"}}],
- "draft":"and then","queued":[{"id":null,"text":"after it starts"},{"id":3,"text":"then push"}],
+ "draft":"and then","queued":[{"id":3,"text":"then push"}],
  "held":false,"seq":4,"epoch":"..."}
 
 POST tasks/1/message {"text":"then push"}
@@ -670,12 +673,15 @@ GET changes?since=3&wait=20000
   `magenta`, `cyan`; none is the default), `bold`, `inverse`. Blanks at a row's end are left out
   (a blank row is `[]`). A wide character is one character over two columns. A row that shows a
   live pass reads `PASS=[hidden]`, plain, as on the Mac.
+- `repos` are read again for each new task, as the socket's `task_new` does; a change moves
+  `tasks`.
 - Topics: `tasks`, `cards`, `conversation/<task>`, `workspace/<task>`, `terminal/<pane>`, for
   the tasks in the inbox and the terminals of their workspaces. `resync: true` (another epoch, or
   a `since` ahead of the Mac): read everything again.
 - A terminal a device may read or type into is one in a task's workspace; any other pane is `404`.
 - A conversation's `draft` is its composer's text on the Mac; `queued`, the messages waiting for
-  its agent, in the order they go: one held for its start first (`id` null), then its queue.
+  its agent, in the order they go: one the user's ↵ held on the Mac for its start first (`id`
+  null), then its queue (a device's go there).
   `held`: the queue waits for the user's ↵ (they stopped the turn, or it was read back at a
   restart). A sent or queued message, a new task and a clip's message move `tasks` and
   `conversation/<task>` on the feed and the socket, as the Mac's own do.

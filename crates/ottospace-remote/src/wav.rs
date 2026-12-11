@@ -31,7 +31,6 @@ pub fn samples(bytes: &[u8]) -> Result<Vec<i16>, Refused> {
     while let Some(head) = bytes.get(at..at + 8) {
         let size = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
         let body = at + 8;
-        // A `data` chunk's size may be unknown (`0xFFFFFFFF`, a stream's): the rest of the file.
         let end = body.checked_add(size).filter(|end| *end <= bytes.len());
         match &head[..4] {
             b"fmt " => {
@@ -48,7 +47,14 @@ pub fn samples(bytes: &[u8]) -> Result<Vec<i16>, Refused> {
                         "the clip is {rate} Hz, {channels} channel(s), {bits}-bit: send 16000 Hz mono 16-bit PCM"
                     )));
                 }
-                let data = &bytes[body..end.unwrap_or(bytes.len())];
+                // A `data` chunk's size may be unknown (`0xFFFFFFFF`, a stream's): the rest of the
+                // file. Else a file cut short, or half a sample, is broken.
+                let unknown = size == u32::MAX as usize;
+                let end = if unknown { bytes.len() } else { end.ok_or(Refused::Malformed)? };
+                let data = &bytes[body..end];
+                if !data.len().is_multiple_of(2) {
+                    return Err(Refused::Malformed);
+                }
                 if data.len() / 2 > MAX_SECONDS * RATE as usize {
                     return Err(Refused::TooLong);
                 }
@@ -109,6 +115,14 @@ mod tests {
         let mut fast = whole.clone();
         fast[24..28].copy_from_slice(&44_100u32.to_le_bytes());
         assert!(matches!(samples(&fast), Err(Refused::Format(why)) if why.contains("44100 Hz")));
+        assert_eq!(samples(&whole[..whole.len() - 2]), Err(Refused::Malformed), "cut in its samples");
+        let mut odd = whole.clone();
+        odd[40..44].copy_from_slice(&5u32.to_le_bytes());
+        assert_eq!(samples(&odd[..odd.len() - 1]), Err(Refused::Malformed), "half a sample");
+        // A stream's unknown size: the rest of the file.
+        let mut stream = whole.clone();
+        stream[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(samples(&stream), Ok(vec![1, 2, 3]));
         let long = file(&vec![0; MAX_SECONDS * RATE as usize + 1]);
         assert_eq!(samples(&long), Err(Refused::TooLong));
         assert!(long.len() <= MAX_BYTES + 2, "a minute and a sample just over the limit");

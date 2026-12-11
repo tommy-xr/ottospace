@@ -5101,6 +5101,7 @@ impl Run {
         let done_asked = m.confirm.as_ref().and_then(|c| c.done);
         let switching = m.switching.clone();
         let chats_before = m.chats.clone();
+        let queued_before: Vec<TaskId> = m.tasks.list.iter().filter(|t| !t.queued.is_empty()).map(|t| t.id).collect();
         let webs = |m: &Model| m.panes.iter().filter(|p| matches!(p.kind, Kind::Web { .. })).count();
         let webs_before = webs(m);
         // Web pages waiting to be put back (a tab restored, a workspace reopened): their panes'.
@@ -6166,6 +6167,15 @@ impl Run {
         // Starting, going on with, adopting or clicking a conversation closes no tab, and makes at
         // most one: the first of its space, new.
         let tabs_now: Vec<u32> = m.tabs.iter().map(|tab| tab.id).collect();
+        // A device's message or new task leaves what the Mac shows alone: its drawer, tab and tabs.
+        if matches!(origin, Origin::Remote(_))
+            && matches!(action, Action::RemoteMessage { .. } | Action::RemoteTask { .. })
+        {
+            ensure!(
+                m.talk == talk_before && tab_now == tab_before && tabs_now == tabs_before,
+                "{origin:?}'s {action:?} changed the view"
+            );
+        }
         let made: Vec<u32> = tabs_now.iter().copied().filter(|id| !tabs_before.contains(id)).collect();
         // e.g. a held card moved at their next step, or a card's row clicked: nothing left to decide.
         let ended = origin == Origin::User && deciding && m.decisions.is_none() && m.decision_queue().is_empty();
@@ -7082,9 +7092,9 @@ impl Run {
                     // Or a device's message to its agent: sent now, or the next queued once it is idle.
                     let device = matches!(origin, Origin::Remote(grants) if grants.answer)
                         && matches!(&action, Action::RemoteAnswer { task: t, .. } | Action::RemoteMessage { task: t, .. } if Subject::Task(*t) == *task);
-                    // Or the message held for its agent's start (`Chat::queued`), now it has started.
+                    // Or its queue's next, a device's that waited for the start, now it has started.
                     let held = matches!(&action, Action::AgentStarted { task: t, .. } if t == task)
-                        && chats_before.iter().any(|chat| chat.subject == *task && chat.queued.is_some());
+                        && task.task().is_some_and(|id| queued_before.contains(&id));
                     ensure!(
                         (user && (shown || decided) || device || held) && m.agent_runs(task),
                         "{origin:?} reached {task:?}: not the user, or not shown"

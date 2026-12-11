@@ -64,7 +64,7 @@ pub(crate) fn heard(samples: &[i16]) -> Result<String, String> {
 mod tests {
     /// A real spoken clip through Apple's recogniser, and how long it took: by hand, on a Mac with
     /// the model in. `say -o /tmp/s.wav --data-format=LEI16@16000 "rebase it on main"`, then
-    /// `OTTOSPACE_VOICE_CLIP=/tmp/s.wav cargo test -p ottospace voice::tests::a_real -- --ignored --nocapture`.
+    /// `OTTOSPACE_VOICE_CLIP=/tmp/s.wav cargo test -p ottospace --bin ottospace voice::tests::a_real -- --ignored --nocapture`.
     #[test]
     #[ignore = "needs Apple's speech model and a clip: by hand"]
     fn a_real_clip_is_heard() {
