@@ -52,7 +52,7 @@ pub fn samples(bytes: &[u8]) -> Result<Vec<i16>, Refused> {
                 if data.len() / 2 > MAX_SECONDS * RATE as usize {
                     return Err(Refused::TooLong);
                 }
-                return Ok(data.chunks_exact(2).map(|pair| i16::from_le_bytes([pair[0], pair[1]])).collect());
+                return Ok(data.as_chunks::<2>().0.iter().map(|pair| i16::from_le_bytes(*pair)).collect());
             }
             _ => {}
         }

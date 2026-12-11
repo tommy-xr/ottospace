@@ -733,8 +733,7 @@ mod tests {
 
     #[test]
     fn a_device_does_not_message_a_conversation_in_a_terminal() {
-        let mut m = Model::default();
-        m.conversation_view = transcript::View::Terminal;
+        let mut m = Model { conversation_view: transcript::View::Terminal, ..Model::default() };
         m.update(Action::TaskAdd {
             title: "Rebase it".into(),
             priority: 3,
