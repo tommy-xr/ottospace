@@ -19,9 +19,10 @@ const CHUNK: usize = wav::RATE as usize / 10;
 static ONE: Mutex<()> = Mutex::new(());
 
 /// The listener's recogniser. In a test run (`OTTOSPACE_E2E`), every clip says what the file
-/// `OTTOSPACE_VOICE_FIXTURE` holds; with none named, it fails: never the real recogniser.
+/// `OTTOSPACE_VOICE_FIXTURE` holds; with none named, it fails — unless `OTTOSPACE_VOICE_REAL`
+/// asks for the real recogniser (a private instance a person talks to from a headset).
 pub(crate) fn transcriber() -> Transcribe {
-    if std::env::var_os("OTTOSPACE_E2E").is_some() {
+    if std::env::var_os("OTTOSPACE_E2E").is_some() && std::env::var_os("OTTOSPACE_VOICE_REAL").is_none() {
         let fixture = std::env::var_os("OTTOSPACE_VOICE_FIXTURE");
         return Arc::new(move |_| match &fixture {
             Some(path) => std::fs::read_to_string(path).map_err(|e| format!("the voice fixture: {e}")),
