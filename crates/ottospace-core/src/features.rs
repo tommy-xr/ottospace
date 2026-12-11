@@ -199,7 +199,7 @@ impl Feature {
                 "Comments on a diff's lines: V selects them in a diff or file viewer and moves extend it, c writes a comment, ]n and [n go between them, dc deletes one; the tray sends the workspace's to its agent as one message"
             }
             Feature::Remote => {
-                "A device on your network (a headset's app) reads your tasks, their workspaces, cards and conversations, and answers cards, over plain HTTP and WebSocket with a token (`ottospace remote` prints it). On loopback and the interfaces remote.interfaces names; remote.control lets it type into terminals. No encryption: for your own network or a tailnet"
+                "A device on your network (a headset's app) reads your tasks, their workspaces, cards and conversations, answers cards, messages a task's agent and starts tasks, by text or by a spoken clip the Mac turns into words, over plain HTTP and WebSocket with a token (`ottospace remote` prints it). On loopback and the interfaces remote.interfaces names; remote.control lets it type into terminals. No encryption: for your own network or a tailnet"
             }
         }
     }

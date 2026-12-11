@@ -539,21 +539,37 @@ custom headers.
 - **Where**: 127.0.0.1, and the IPv4 addresses of the interfaces `remote.interfaces` names
   (`["en0"]` Wi-Fi, `["utun4"]` a tailnet), on `remote.port` (7878). Read again every 5 s: a new
   address moves the listener. A VPN or tailnet interface is allowed, where §1 refuses it.
-- **Grants**: `read` and `answer`, always; `control` (type into a task's terminal) only with
+- **Grants**: `read`, `answer` (a card, or a message to a task's agent) and `start` (a new
+  task, its agent started), always; `control` (type into a task's terminal) only with
   `remote.control: true`, default false, where §4 has it on. A device's action is
   `Origin::Remote(grants)`; the core refuses any other action from it, and the remote actions
   from anyone else (`model::remote`, the property test).
 - **Polling or a socket.** The device reads snapshots over HTTP, then either long-polls
   `changes` or holds the WebSocket. Both say which topics changed; it reads those again.
+- **Talking to tasks** (2026-12-10, for peripatos's voice): a message to a task's agent is what
+  ↵ in its composer does, the composer on the Mac untouched: sent now if the agent is idle,
+  queued while a turn runs or a card waits, held for the start of one that does not run (which
+  it is then). A new task is what the new-task box's ↵ does: the line read for its tags, a long
+  first line cut into the title and asked whole, the agent started. Neither changes what the
+  Mac shows: no drawer, space, tab or focus; and neither makes a worktree (only the user's ↵ does).
+- **Speech** on the Mac: a device sends a clip (WAV, 16 kHz mono 16-bit, a minute at most) and
+  the Mac hears it with Apple's on-device recogniser, the one dictation uses (§7's engine), then
+  sends the words as a message or files them as a task. One clip at a time. The sound is kept in
+  memory only for the request and dropped; neither it nor the words are logged. A 4.8 s spoken
+  clip takes about 0.25 s, 29 s about 0.6 s (an M3, the model in).
 
 **Deferred**: Noise (§3), pairing and per-device keys (§2), the Keystore, trusted networks and
-`IP_BOUND_IF` (§1), the Devices tool and its status-bar line (§8), speech (§7), `start`,
-replies at a turn, sessions, filed decisions, `op` ids for retries, bracketed `insert` and the
+`IP_BOUND_IF` (§1), the Devices tool and its status-bar line (§8), streamed speech and its
+volatile words (§7: a whole clip here), a clip over the socket, a `repo` for a spoken new task, a
+new task in a new worktree, the `speak` grant (a clip needs `answer` or `start`), replies at a
+turn, sessions, filed decisions, `op` ids for retries, bracketed `insert` and the
 closed key list (§6: `input` here writes the text as typed keys), limits per device.
 
 **Accepted risk.** Anyone on the same Wi-Fi reads every request and reply, the token included,
-and can replay it: with `control` on, that is a shell as the user. For the owner's own network
-only. The route to encryption is **Tailscale**: name the tailnet's interface and turn the Wi-Fi's
+and can replay it: with `control` on, that is a shell as the user. `start` and `answer` are on
+always: a device with the token starts agents and tells them what to do, which with their tools is
+close to that shell too; and a clip's sound crosses the Wi-Fi unencrypted, readable by anyone on
+it. For the owner's own network only. The route to encryption is **Tailscale**: name the tailnet's interface and turn the Wi-Fi's
 off; WireGuard carries everything, and only the owner's tailnet devices reach the port.
 
 **Changed rules**, for the dev transport only:
@@ -563,17 +579,26 @@ off; WireGuard carries everything, and only the owner's tailnet devices reach th
 - Rule 7 and §5's "never a web pane's URL": a web tab gives its URL with the query and fragment
   cut (`https://example.com/a?token=1#x` is `https://example.com/a`); its title is the host.
 - A card's id is its task's: `POST cards/<task>/answer` names the ticket in its body.
+- Rule 8 and §7's "the words go back to the device; nothing is sent by sound": `POST voice` hears
+  the clip and sends its words in one request (the device's own send). The words come back in the
+  reply, then are in the conversation as any message is; still never logged.
+- A task's composer text on the Mac and its queued messages, which the state gives only as
+  counts, are in `GET tasks/<id>/conversation`: one read of one task, its words as its entries are.
 
 **Routes.** Every path starts `/v1/<token>/`. Every JSON reply adds `seq` (the change count it is
 true at) and `epoch` (random, made each time the listener starts). Errors are
-`{"error": "..."}` with `400` bad body, `403` no `control`, `404` no such thing or wrong token,
-`405` wrong method, `409` stale card, `413`/`431` too large, `422` answers that do not fit, `426` the
-socket without an upgrade, `503` the app did not answer in 5 s.
+`{"error": "..."}` with `400` bad body or no text, `403` no `control`, `404` no such thing or
+wrong token, `405` wrong method, `409` stale card (or a message the task cannot take: done, run
+in a terminal, its session at work elsewhere, its queue full), `413`/`431` too large, `415` a clip
+not `audio/wav`, `422` answers that do not fit (a clip of another format, a repository not listed,
+no title, no words heard), `426` the socket without an upgrade, `503` the app did not answer in
+5 s, or the recogniser could not hear (the model missing, say). A clip refused after it was heard
+says its `text` beside the error, so the device keeps the words.
 
 | Route | Gives or does |
 |---|---|
-| `GET machine` | `{"protocol":"dev-1","grants":{"read":true,"answer":true,"control":false}}` |
-| `GET tasks` | The Tasks inbox in its order |
+| `GET machine` | `{"protocol":"dev-1","grants":{"read":true,"answer":true,"start":true,"control":false}}` |
+| `GET tasks` | The Tasks inbox in its order; `repos`, the names a new task's `repo` takes |
 | `GET cards` | The question cards waiting, in ⌘J's order, each with its questions |
 | `GET tasks/<id>/conversation` | The task's conversation as the drawer folds it |
 | `GET tasks/<id>/workspace` | Its panes, each a stack of tabs; a terminal tab with its screen |
@@ -582,12 +607,15 @@ socket without an upgrade, `503` the app did not answer in 5 s.
 | `GET events` | The WebSocket (`Upgrade: websocket`) |
 | `POST cards/<task>/answer` `{"ticket":7,"answers":[[0],[1,2]]}` | Each question's picked options. `{"answered":true}` |
 | `POST terminals/<pane>/input` `{"text":"ls\r"}` | Typed into the terminal (`control`). `{"typed":true}` |
+| `POST tasks/<id>/message` `{"text":"and run the tests"}` | To its agent, as its composer's ↵ (`answer`). `{"sent":true}` |
+| `POST tasks` `{"text":"fix the login","repo":"app"}` | A new task, as the new-task box's ↵ (`start`; `repo` optional). `{"task":2}` |
+| `POST voice?task=<id>`, `POST voice` | A clip (`Content-Type: audio/wav`), heard on the Mac, then a message to `id`, or a new task. `{"text":"…","task":2,"created":true}` |
 
 ```
 GET tasks
 {"tasks":[{"id":1,"title":"fix the login","group":"needs_you","state":"needs_you","priority":3,
   "project":null,"repo":null,"agent":null,"runner":"claude","doing":"Bash","card":7}],
- "seq":4,"epoch":"cbc020ff5f5a90d7"}
+ "repos":["app","web"],"seq":4,"epoch":"cbc020ff5f5a90d7"}
 
 GET cards
 {"cards":[{"task":1,"ticket":7,"title":"fix the login","since":1765390000000,
@@ -602,7 +630,22 @@ GET tasks/1/conversation
   {"kind":"tools","title":"Read 3 files","calls":3,"running":0,"failed":0},
   {"kind":"tool","tool":"Bash","label":"cargo test","state":"running"},
   {"kind":"note","text":"..."},
-  {"kind":"notice","notice":{"notice":"interrupted"}}],"seq":4,"epoch":"..."}
+  {"kind":"notice","notice":{"notice":"interrupted"}}],
+ "draft":"and then","queued":[{"id":null,"text":"after it starts"},{"id":3,"text":"then push"}],
+ "held":false,"seq":4,"epoch":"..."}
+
+POST tasks/1/message {"text":"then push"}
+{"sent":true,"seq":4,"epoch":"..."}
+
+POST tasks {"text":"fix the login","repo":"app"}
+{"task":2,"seq":4,"epoch":"..."}
+
+POST voice?task=1   (Content-Type: audio/wav; a minute at most)
+{"text":"check the logs","task":1,"created":false,"seq":4,"epoch":"..."}
+POST voice          (no task: a new one)
+{"text":"check the logs","task":3,"created":true,"seq":4,"epoch":"..."}
+POST voice?task=9   (heard, then refused)
+{"error":"not found","text":"check the logs"}
 
 GET tasks/1/workspace
 {"task":1,"name":"fix the login","focused":3,"panes":[
@@ -631,6 +674,11 @@ GET changes?since=3&wait=20000
   the tasks in the inbox and the terminals of their workspaces. `resync: true` (another epoch, or
   a `since` ahead of the Mac): read everything again.
 - A terminal a device may read or type into is one in a task's workspace; any other pane is `404`.
+- A conversation's `draft` is its composer's text on the Mac; `queued`, the messages waiting for
+  its agent, in the order they go: one held for its start first (`id` null), then its queue.
+  `held`: the queue waits for the user's ↵ (they stopped the turn, or it was read back at a
+  restart). A sent or queued message, a new task and a clip's message move `tasks` and
+  `conversation/<task>` on the feed and the socket, as the Mac's own do.
 
 **WebSocket** (`GET events`, plain `ws://`). From the Mac, one JSON text message each:
 
@@ -641,20 +689,27 @@ GET changes?since=3&wait=20000
 {"type":"reply","id":1,"status":200,"body":{"typed":true}}
 ```
 
-From the device: `{"op":"input","id":1,"pane":3,"text":"ls\r"}` and
-`{"op":"answer","id":2,"task":1,"ticket":7,"answers":[[0]]}`, each answered by a `reply` with its
-`id`, as the POSTs are. A device's message is 64 KB at most.
+From the device: `{"op":"input","id":1,"pane":3,"text":"ls\r"}`,
+`{"op":"answer","id":2,"task":1,"ticket":7,"answers":[[0]]}`,
+`{"op":"message","id":3,"task":1,"text":"go on"}` and `{"op":"task","id":4,"text":"fix it","repo":"app"}`,
+each answered by a `reply` with its `id`, as the POSTs are. A device's message is 64 KB at most;
+a clip goes by `POST voice` only.
 
 **Rates and limits.** The Mac looks for changes every 100 ms, only while a long-poll or a socket
 waits; a `changes` message and each changed terminal's whole screen go out at most once a look,
 so 10 a second per terminal; that look does not keep the app's loop at full rate. 32
-connections; a request has 10 s to arrive whole, head 16 KB and body 64 KB; a reply 10 s to be
+connections; a request has 10 s to arrive whole, head 16 KB and body 64 KB (a clip's, a minute of
+sound: 1.9 MB); a reply 10 s to be
 written. A socket is pinged every 20 s and closed after 40 s with nothing from the device. An
 answer or input the app has not taken within 4 s is dropped, not carried out late: the device
 was told `503` and may send it again.
 
 **Testing.** `ottospace-remote`'s tests serve a fake shell over loopback (every route, the socket,
-fragments); the core's test the grants, views and checks; the e2e test
-`a_remote_device_reads_tasks_and_types_into_a_tasks_terminal` drives the real app. By hand:
+fragments, clips with a made-up recogniser); the core's test the grants, views and checks; the
+e2e tests `a_remote_device_reads_tasks_and_types_into_a_tasks_terminal` and
+`a_remote_device_messages_a_task_and_starts_one_by_voice` drive the real app (a fake `claude`; a
+clip's words from `OTTOSPACE_VOICE_FIXTURE`). The real recogniser by hand:
+`say -o /tmp/s.wav --file-format=WAVE --data-format=LEI16@16000 "rebase it on main"`, then
+`OTTOSPACE_VOICE_CLIP=/tmp/s.wav cargo test -p ottospace --bin ottospace voice::tests::a_real -- --ignored --nocapture`.
 `ottospace-remote-client <url>` reads every route and listens on the socket
-(`cargo run -p ottospace-remote --bin ottospace-remote-client -- <url> [get|answer|input|events]`).
+(`cargo run -p ottospace-remote --bin ottospace-remote-client -- <url> [get|answer|input|message|task|voice|events]`).
