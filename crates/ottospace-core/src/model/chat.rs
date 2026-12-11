@@ -674,14 +674,42 @@ impl Model {
         !self.runner_of(subject).is_some_and(|runner| runner.spec().structured.mid_turn)
     }
 
-    /// `text` now, in the shown conversation, by the user: into its turn where its runner takes
+    /// How many of `subject`'s queued messages its Send now takes: from the front, while their
+    /// images fit one message (`MAX_IMAGES`). 0 while it is not offered (`queue_sends`).
+    pub fn queue_send_count(&self, subject: &Subject) -> usize {
+        if !self.queue_sends(subject) {
+            return 0;
+        }
+        let (mut taken, mut pictures) = (0, 0);
+        for queued in self.queue_of(subject) {
+            if taken > 0 && pictures + queued.images.len() > MAX_IMAGES {
+                break;
+            }
+            (taken, pictures) = (taken + 1, pictures + queued.images.len());
+        }
+        taken
+    }
+
+    /// `subject`'s queue's Send now: its front (`queue_send_count`) as one message now, as
+    /// `send_now` sends it ("a" and "b" go as "a\n\nb"); a held queue goes on. The user's on the
+    /// shown conversation, or a device's on the task it names.
+    pub(super) fn send_queue_now(&mut self, subject: &Subject, effects: &mut Vec<Effect>) {
+        let taken = self.queue_send_count(subject);
+        let Some(queue) = self.queue_mut(subject).filter(|_| taken > 0) else { return };
+        let sent: Vec<Queued> = queue.drain(..taken).collect();
+        let text = sent.iter().map(|queued| queued.text.as_str()).collect::<Vec<_>>().join("\n\n");
+        let images = sent.into_iter().flat_map(|queued| queued.images).collect();
+        self.send_now(subject, text, images, effects);
+    }
+
+    /// `text` now, in `subject`'s live conversation: into its turn where its runner takes
     /// that; else first in the queue, and the turn stopped (it goes once the turn has ended).
     /// Idle, it is simply sent.
     /// A card waits (a question first), or the agent stops: it goes first in the queue instead.
-    fn send_now(&mut self, text: String, images: Vec<Pasted>, effects: &mut Vec<Effect>) {
-        let Some(subject) = self.shown_chat().map(|chat| chat.subject.clone()) else { return };
+    fn send_now(&mut self, subject: &Subject, text: String, images: Vec<Pasted>, effects: &mut Vec<Effect>) {
+        let subject = subject.clone();
         let (now, stops, ending) = (self.now, self.send_now_stops(&subject), self.is_ending(&subject));
-        let Some(chat) = self.chat_mut(&subject) else { return };
+        let Some(chat) = self.chat_mut(&subject).filter(|chat| chat.transcript.live) else { return };
         chat.held = false;
         let carded = !chat.transcript.cards.is_empty();
         let (running, owned) = (chat.transcript.turn.is_some(), subject.task().is_some());
@@ -1135,29 +1163,16 @@ impl Model {
                 }
                 chat.draft = Field::lines(MAX_DRAFT);
                 let images = std::mem::take(&mut chat.images);
-                self.send_now(text, images, effects);
+                let subject = chat.subject.clone();
+                self.send_now(&subject, text, images, effects);
             }
             // Not while the user's editor has the draft: an edit would be written over by its save.
             Action::QueueEdit { .. } if shown.as_ref().is_some_and(|subject| self.edits(subject)) => {}
             // By the row's id: a row the queue has moved on from (sent meanwhile) is no other row.
             Action::QueueSendAll => {
-                let Some(subject) = self.shown_chat().map(|chat| chat.subject.clone()) else { return };
-                if !self.queue_sends(&subject) {
-                    return;
+                if let Some(subject) = self.shown_chat().map(|chat| chat.subject.clone()) {
+                    self.send_queue_now(&subject, effects);
                 }
-                // From the front, while their images fit one message: "a" and "b" go as "a\n\nb".
-                let (mut taken, mut pictures) = (0, 0);
-                for queued in self.queue_of(&subject) {
-                    if taken > 0 && pictures + queued.images.len() > MAX_IMAGES {
-                        break;
-                    }
-                    (taken, pictures) = (taken + 1, pictures + queued.images.len());
-                }
-                let Some(queue) = self.queue_mut(&subject).filter(|_| taken > 0) else { return };
-                let sent: Vec<Queued> = queue.drain(..taken).collect();
-                let text = sent.iter().map(|queued| queued.text.as_str()).collect::<Vec<_>>().join("\n\n");
-                let images = sent.into_iter().flat_map(|queued| queued.images).collect();
-                self.send_now(text, images, effects);
             }
             act @ (Action::QueueRemove { id } | Action::QueueEdit { id }) => {
                 let Some(subject) = self.shown_chat().map(|chat| chat.subject.clone()) else { return };

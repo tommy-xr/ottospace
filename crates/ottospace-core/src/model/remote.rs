@@ -23,8 +23,8 @@ pub struct Grants {
 }
 
 /// Why a device's other action is refused.
-pub const REFUSED: &str = "a remote device may only read, answer a question card, message a task's agent, start a \
-                           task, or type in a terminal with control";
+pub const REFUSED: &str = "a remote device may only read, answer a question card, message a task's agent or send \
+                           its queue, start a task, or type in a terminal with control";
 /// Why a remote action from the user, a client or a timer is refused.
 pub const REMOTES_ALONE: &str = "only a remote device sends a remote action";
 
@@ -35,6 +35,7 @@ pub fn sent_by_devices(action: &Action) -> bool {
         Action::RemoteAnswer { .. }
             | Action::RemoteInput { .. }
             | Action::RemoteMessage { .. }
+            | Action::RemoteQueueSend { .. }
             | Action::RemoteTask { .. }
     )
 }
@@ -43,7 +44,11 @@ pub fn sent_by_devices(action: &Action) -> bool {
 pub fn refusal(action: &Action, origin: Origin) -> Option<&'static str> {
     match origin {
         Origin::Remote(grants) => match action {
-            Action::RemoteAnswer { .. } | Action::RemoteMessage { .. } if grants.answer => None,
+            Action::RemoteAnswer { .. } | Action::RemoteMessage { .. } | Action::RemoteQueueSend { .. }
+                if grants.answer =>
+            {
+                None
+            }
             Action::RemoteTask { .. } if grants.start => None,
             Action::RemoteInput { .. } if grants.control => None,
             _ => Some(REFUSED),
@@ -74,6 +79,12 @@ pub enum Refused {
     Full,
     /// The task is done: only the user opens it again.
     Done,
+    /// Its queue is empty: nothing to send.
+    NothingQueued,
+    /// Its agent does not run: a message starts it.
+    NotRunning,
+    /// A question card waits: answer it first.
+    Asking,
 }
 
 /// A task as a device lists it: the inbox's row.
@@ -92,6 +103,8 @@ pub struct TaskRow {
     pub runner: Option<String>,
     /// What its native agent does now: the call it waits on, `Working`, or null while no turn runs.
     pub doing: Option<String>,
+    /// How many messages wait in its queue: what a Send now sends (`POST tasks/<id>/queue/send`).
+    pub queued: usize,
     /// The ticket of the question card it waits on, if one.
     pub card: Option<u64>,
 }
@@ -271,6 +284,7 @@ impl Model {
             agent: task.agent.clone(),
             runner: self.runner_of(&Subject::Task(task.id)).map(|runner| runner.name().to_string()),
             doing: self.remote_doing(task.id),
+            queued: task.queued.len(),
             card: self.remote_card(task.id),
         };
         self.task_inbox().into_iter().map(row).collect()
@@ -455,6 +469,27 @@ impl Model {
         Ok(())
     }
 
+    /// Whether a device's Send now on task `task`'s queue would be taken, as the queue's own on
+    /// the Mac (`queue_sends`): how many of its messages would go.
+    pub fn remote_queue_send_check(&self, task: TaskId) -> Result<usize, Refused> {
+        self.tasks.live(task).ok_or(Refused::NotFound)?;
+        let subject = Subject::Task(task);
+        if self.queue_of(&subject).is_empty() {
+            return Err(Refused::NothingQueued);
+        }
+        if self.is_ending(&subject) {
+            return Err(Refused::Stopping);
+        }
+        let Some(chat) = self.chat(&subject).filter(|chat| chat.transcript.live) else {
+            let terminal = self.talk_view(&subject) != transcript::View::Native;
+            return Err(if terminal { Refused::Terminal } else { Refused::NotRunning });
+        };
+        if !chat.transcript.cards.is_empty() {
+            return Err(Refused::Asking);
+        }
+        Ok(self.queue_send_count(&subject))
+    }
+
     /// Task `task`'s agent started (or its session gone on with) if it does not run, as the
     /// user's ↵ starts it, with the view left alone: no space opened, no drawer, no worktree.
     fn remote_start(&mut self, task: TaskId, effects: &mut Vec<Effect>) {
@@ -501,6 +536,11 @@ impl Model {
                 self.send_or_queue(&Subject::Task(task), text, effects);
                 self.remote_start(task, effects);
             }
+            Action::RemoteQueueSend { task } => {
+                if self.remote_queue_send_check(task).is_ok() {
+                    self.send_queue_now(&Subject::Task(task), effects);
+                }
+            }
             Action::RemoteTask { line, known } => {
                 if let Some(id) = self.file_titled(&line, Some(known), None, true) {
                     self.remote_start(id, effects);
@@ -515,6 +555,7 @@ impl Model {
 mod tests {
     use super::*;
     use crate::ask::{Chosen, Form};
+    use crate::tasks::Queued;
     use crate::transcript::Event;
 
     const ALL: Grants = Grants { read: true, answer: true, start: true, control: true };
@@ -574,6 +615,11 @@ mod tests {
         assert_eq!(refusal(&new, Origin::Remote(ALL)), None);
         assert_eq!(refusal(&said, Origin::Remote(READ)), Some(REFUSED));
         assert_eq!(refusal(&new, Origin::Remote(Grants { start: false, ..ALL })), Some(REFUSED));
+        let sends = Action::RemoteQueueSend { task: 1 };
+        assert_eq!(refusal(&sends, Origin::Remote(Grants { start: false, control: false, ..ALL })), None);
+        assert_eq!(refusal(&sends, Origin::Remote(READ)), Some(REFUSED));
+        // Nor the Mac's own Send now, which acts on the conversation shown.
+        assert_eq!(refusal(&Action::QueueSendAll, Origin::Remote(ALL)), Some(REFUSED));
         // Nothing else, whatever its grants: not a split, not the user's own answer.
         assert_eq!(refusal(&Action::DecisionsOpen, Origin::Remote(ALL)), Some(REFUSED));
         assert_eq!(
@@ -586,6 +632,7 @@ mod tests {
             assert_eq!(refusal(&input, origin), Some(REMOTES_ALONE));
             assert_eq!(refusal(&said, origin), Some(REMOTES_ALONE));
             assert_eq!(refusal(&new, origin), Some(REMOTES_ALONE));
+            assert_eq!(refusal(&sends, origin), Some(REMOTES_ALONE));
         }
     }
 
@@ -786,6 +833,122 @@ mod tests {
         });
         assert_eq!(m.remote_message_check(1, "go"), Err(Refused::Terminal));
         assert_eq!(m.update(message(1, "go").sent_by(Origin::Remote(ALL))), vec![]);
+    }
+
+    /// Task 1 and 2 with their agents live, idle; the Mac shows task 2's conversation. Task 1's
+    /// queue holds `queued`, held for the user's ↵ (as after their stop), while a turn runs.
+    fn queued_while_running(queued: &[&str]) -> Model {
+        let mut m = super::super::chat::tests::two_live();
+        m.update(Action::TaskTalk { id: 2 });
+        let one = Subject::Task(1);
+        m.update(
+            Action::AgentEvents { task: one.clone(), events: vec![Event::TurnStarted], at: 2 }.sent_by(Origin::System),
+        );
+        let task = m.tasks.list.iter_mut().find(|task| task.id == 1).expect("task 1");
+        task.queued = (1..).zip(queued).map(|(id, text)| Queued { id, text: (*text).into(), images: vec![] }).collect();
+        m.chat_mut(&one).expect("its chat").held = true;
+        m
+    }
+
+    fn send(task: TaskId) -> Action {
+        Action::RemoteQueueSend { task }
+    }
+
+    #[test]
+    fn a_devices_send_now_sends_the_named_tasks_queue_into_its_turn_the_view_left_alone() {
+        let mut m = queued_while_running(&["and test it", "then push"]);
+        let one = Subject::Task(1);
+        let shown = m.talk.clone();
+        assert_eq!(shown.as_ref().map(|talk| &talk.task), Some(&Subject::Task(2)), "the Mac shows task 2");
+        let (space, tabs, focused) = (m.space().clone(), m.tabs.len(), m.focused);
+        assert_eq!(m.remote_tasks().iter().find(|row| row.id == 1).map(|row| row.queued), Some(2));
+        assert_eq!(m.remote_queue_send_check(1), Ok(2));
+        assert_eq!(m.remote_queue_send_check(9), Err(Refused::NotFound));
+        // Without `answer`, or from anyone but a device: nothing.
+        assert_eq!(m.update(send(1).sent_by(Origin::Remote(READ))), vec![]);
+        for origin in [Origin::User, Origin::Socket, Origin::System] {
+            assert_eq!(m.update(send(1).sent_by(origin)), vec![], "{origin:?}");
+        }
+        assert_eq!(m.queue_of(&one).len(), 2);
+        let before = m.remote_digest();
+        // Claude Code takes a message mid-turn: the whole queue goes into it, as one, the hold let go.
+        let effects = m.update(send(1).sent_by(Origin::Remote(ALL)));
+        assert_eq!(effects, vec![Effect::AgentSend { task: one.clone(), text: "and test it\n\nthen push".into() }]);
+        let view = m.remote_conversation(1).unwrap();
+        assert!(view.queued.is_empty() && !view.held, "{view:?}");
+        // The Mac's view stays: its drawer on task 2, its space, tabs and focus.
+        assert_eq!((&m.talk, m.space(), m.tabs.len(), m.focused), (&shown, &space, tabs, focused));
+        let moved: Vec<String> =
+            before.iter().zip(m.remote_digest()).filter(|(a, b)| **a != *b).map(|(a, _)| a.0.clone()).collect();
+        assert!(moved.contains(&"tasks".into()) && moved.contains(&"conversation/1".into()), "{moved:?}");
+        // Again: nothing queued.
+        assert_eq!(m.remote_queue_send_check(1), Err(Refused::NothingQueued));
+        assert_eq!(m.update(send(1).sent_by(Origin::Remote(ALL))), vec![]);
+    }
+
+    #[test]
+    fn a_devices_send_now_stops_a_turn_whose_runner_takes_nothing_mid_turn_and_sends_an_idle_ones_at_once() {
+        let mut m = queued_while_running(&["a", "b"]);
+        let one = Subject::Task(1);
+        // A runner it does not know takes nothing mid-turn: the turn is stopped, the message goes first.
+        let task = m.tasks.list.iter_mut().find(|task| task.id == 1).expect("task 1");
+        task.session = Some(crate::sessions::Link { runner: "made-up".into(), id: "s".into(), state: None });
+        assert!(m.send_now_stops(&one));
+        assert_eq!(m.remote_queue_send_check(1), Ok(2));
+        let effects = m.update(send(1).sent_by(Origin::Remote(ALL)));
+        assert_eq!(effects, vec![Effect::AgentInterrupt { task: one.clone() }]);
+        assert_eq!(
+            m.remote_conversation(1).unwrap().queued.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(),
+            ["a\n\nb"]
+        );
+        // The turn ends: it goes.
+        let finished = Event::TurnFinished { outcome: crate::transcript::Outcome::Completed };
+        let effects =
+            m.update(Action::AgentEvents { task: one.clone(), events: vec![finished], at: 3 }.sent_by(Origin::System));
+        assert!(effects.contains(&Effect::AgentSend { task: one.clone(), text: "a\n\nb".into() }), "{effects:?}");
+        // Idle, a held queue: sent at once.
+        let mut idle = queued_while_running(&["c"]);
+        let finished = Event::TurnFinished { outcome: crate::transcript::Outcome::Completed };
+        idle.update(Action::AgentEvents { task: one.clone(), events: vec![finished], at: 3 }.sent_by(Origin::System));
+        assert_eq!(idle.queue_of(&one).len(), 1, "held: the turn's end sent nothing");
+        let effects = idle.update(send(1).sent_by(Origin::Remote(ALL)));
+        assert_eq!(effects, vec![Effect::AgentSend { task: one, text: "c".into() }]);
+    }
+
+    #[test]
+    fn a_devices_send_now_is_refused_where_the_macs_would_not_send() {
+        let one = Subject::Task(1);
+        // A question waits.
+        let mut m = queued_while_running(&["a"]);
+        let card = Event::Permission {
+            ticket: 9,
+            tool: "Bash".into(),
+            label: "git".into(),
+            detail: transcript::Text::default(),
+            len: 0,
+            cut: false,
+            claim: transcript::Text::default(),
+            questions: Vec::new(),
+        };
+        m.update(Action::AgentEvents { task: one.clone(), events: vec![card], at: 3 }.sent_by(Origin::System));
+        assert_eq!(m.remote_queue_send_check(1), Err(Refused::Asking));
+        assert_eq!(m.update(send(1).sent_by(Origin::Remote(ALL))), vec![]);
+        // Its agent stopping.
+        let mut m = queued_while_running(&["a"]);
+        m.ending.push(one.clone());
+        assert_eq!(m.remote_queue_send_check(1), Err(Refused::Stopping));
+        assert_eq!(m.update(send(1).sent_by(Origin::Remote(ALL))), vec![]);
+        // Its agent gone: a message starts it, Send now does not.
+        let mut m = queued_while_running(&["a"]);
+        m.chat_exited(&one);
+        assert_eq!(m.remote_queue_send_check(1), Err(Refused::NotRunning));
+        assert_eq!(m.update(send(1).sent_by(Origin::Remote(ALL))), vec![]);
+        assert_eq!(m.queue_of(&one).len(), 1, "left as it was");
+        // Its conversation in a terminal: typed there.
+        let mut m = Model { conversation_view: transcript::View::Terminal, ..Model::default() };
+        m.tasks.add("Rebase it".into(), 1, State::Running);
+        m.tasks.list[0].queued = vec![Queued { id: 1, text: "a".into(), images: vec![] }];
+        assert_eq!(m.remote_queue_send_check(1), Err(Refused::Terminal));
     }
 
     #[test]

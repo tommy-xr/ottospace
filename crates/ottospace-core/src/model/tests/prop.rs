@@ -2200,6 +2200,8 @@ const MAKERS: &[Make] = &[
         let line = g.line();
         Action::RemoteTask { known: g.known(&line), line }
     },
+    // A device's Send now on a task's queue (or a stray one).
+    |g| Action::RemoteQueueSend { task: g.task() },
     // Decisions: open, and keys on the card it shows (else a stray one).
     |_| Action::DecisionsOpen,
     |g| {
@@ -5806,6 +5808,7 @@ impl Run {
                 | Action::TalkSend
                 | Action::TalkSendNow
                 | Action::QueueSendAll
+                | Action::RemoteQueueSend { .. }
                 | Action::AgentStarted { .. }
                 | Action::AgentExited { .. }
         );
@@ -6167,9 +6170,12 @@ impl Run {
         // Starting, going on with, adopting or clicking a conversation closes no tab, and makes at
         // most one: the first of its space, new.
         let tabs_now: Vec<u32> = m.tabs.iter().map(|tab| tab.id).collect();
-        // A device's message or new task leaves what the Mac shows alone: its drawer, tab and tabs.
+        // A device's message, Send now or new task leaves what the Mac shows alone: its drawer, tab and tabs.
         if matches!(origin, Origin::Remote(_))
-            && matches!(action, Action::RemoteMessage { .. } | Action::RemoteTask { .. })
+            && matches!(
+                action,
+                Action::RemoteMessage { .. } | Action::RemoteQueueSend { .. } | Action::RemoteTask { .. }
+            )
         {
             ensure!(
                 m.talk == talk_before && tab_now == tab_before && tabs_now == tabs_before,
@@ -7090,8 +7096,9 @@ impl Run {
                     let decided = matches!(&action, Action::DecisionsAsk { task: t, .. } if Subject::Task(*t) == *task);
                     // Or a device's answer to its card: the user's, on another screen.
                     // Or a device's message to its agent: sent now, or the next queued once it is idle.
+                    // Or a device's Send now on its queue: into the turn, or the turn stopped for it.
                     let device = matches!(origin, Origin::Remote(grants) if grants.answer)
-                        && matches!(&action, Action::RemoteAnswer { task: t, .. } | Action::RemoteMessage { task: t, .. } if Subject::Task(*t) == *task);
+                        && matches!(&action, Action::RemoteAnswer { task: t, .. } | Action::RemoteMessage { task: t, .. } | Action::RemoteQueueSend { task: t } if Subject::Task(*t) == *task);
                     // Or its queue's next, a device's that waited for the start, now it has started.
                     let held = matches!(&action, Action::AgentStarted { task: t, .. } if t == task)
                         && task.task().is_some_and(|id| queued_before.contains(&id));
