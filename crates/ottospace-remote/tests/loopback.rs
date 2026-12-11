@@ -17,16 +17,30 @@ struct Shell {
     tasks: u64,
     screen: u64,
     sent: Vec<Ask>,
+    /// Its device may only read.
+    read_only: bool,
 }
 
 fn answer(shell: &mut Shell, ask: Ask) -> Reply {
     shell.sent.push(ask.clone());
     match ask {
         Ask::Observe => Reply::Digest(vec![("tasks".into(), shell.tasks), ("terminal/5".into(), shell.screen)]),
-        Ask::Machine => Reply::Json(200, json!({ "grants": { "read": true, "answer": true, "control": true } })),
-        Ask::Tasks => Reply::Json(200, json!({ "tasks": [{ "id": 1, "version": shell.tasks }] })),
-        Ask::Cards => Reply::Json(200, json!({ "cards": [] })),
-        Ask::Conversation(1) => Reply::Json(200, json!({ "task": 1, "entries": [] })),
+        Ask::Machine => {
+            let can = !shell.read_only;
+            Reply::Json(200, json!({ "grants": { "read": true, "answer": can, "start": can, "control": true } }))
+        }
+        Ask::Tasks => Reply::Json(
+            200,
+            json!({ "tasks": [{ "id": 1, "title": "Rebase", "version": shell.tasks, "card": 7 }], "repos": ["app"] }),
+        ),
+        Ask::Cards => Reply::Json(
+            200,
+            json!({ "cards": [{ "task": 1, "ticket": 7, "questions": [{ "question": "Ours or main's?",
+                "options": [{ "label": "Main's" }, { "label": "Ours" }] }] }] }),
+        ),
+        Ask::Conversation(1) => {
+            Reply::Json(200, json!({ "task": 1, "entries": [{ "kind": "assistant", "text": "Two conflicts." }] }))
+        }
         Ask::Workspace(1) => Reply::Json(200, json!({ "task": 1, "panes": [] })),
         Ask::Terminal(5) => Reply::Json(200, json!({ "pane": 5, "cols": 80, "rows": 24, "version": shell.screen })),
         Ask::Answer { ticket: 7, .. } => Reply::Json(200, json!({ "answered": true })),
@@ -40,6 +54,12 @@ fn answer(shell: &mut Shell, ask: Ask) -> Reply {
 }
 
 fn start() -> (Server, Client, Arc<Mutex<Shell>>) {
+    let (server, client, shell, _) = start_said();
+    (server, client, shell)
+}
+
+/// Started, with what the secretary was last given.
+fn start_said() -> (Server, Client, Arc<Mutex<Shell>>, Arc<Mutex<String>>) {
     let (calls, asked) = channel::<ottospace_remote::server::Call>();
     let shell = Arc::new(Mutex::new(Shell::default()));
     let answering = shell.clone();
@@ -50,10 +70,35 @@ fn start() -> (Server, Client, Arc<Mutex<Shell>>) {
         }
     });
     let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
-    let config = Config { addrs: vec![addr], token: "s3cret".into(), epoch: "e1".into(), transcribe: transcriber() };
+    let given = Arc::new(Mutex::new(String::new()));
+    let config = Config {
+        addrs: vec![addr],
+        token: "s3cret".into(),
+        epoch: "e1".into(),
+        transcribe: transcriber(),
+        secretary: secretary(given.clone()),
+    };
     let server = Server::start(config, calls, |_| {}).expect("listens");
     let client = Client::new(&format!("http://{}/v1/s3cret", server.addrs()[0])).unwrap();
-    (server, client, shell)
+    (server, client, shell, given)
+}
+
+/// A made-up model: what it answers by the clip's length (the made-up recogniser's words), its
+/// input kept in `given`.
+fn secretary(given: Arc<Mutex<String>>) -> ottospace_remote::say::Secretary {
+    Arc::new(move |input: &str| {
+        *given.lock().unwrap() = input.to_string();
+        let samples = input.split("heard ").nth(1).and_then(|rest| rest.split(' ').next()).unwrap_or_default();
+        match samples {
+            "1600" => Ok(r#"{"action":"message","task":1,"text":"Keep ours"}"#.into()),
+            "1700" => Ok(r#"{"action":"new","text":"fix it","repo":"app"}"#.into()),
+            "1800" => Ok(r#"{"action":"answer","task":1,"choice":1}"#.into()),
+            "1900" => Ok(r#"{"action":"open","task":1}"#.into()),
+            "2000" => Ok(r#"{"action":"reply","task":1,"text":"It has two conflicts."}"#.into()),
+            "2200" => Ok(r#"{"action":"message","task":42,"text":"made up"}"#.into()),
+            _ => Err("the model is down".into()),
+        }
+    })
 }
 
 /// A made-up recogniser: a clip of silence is no words, one sample of 1 fails, anything else says
@@ -153,6 +198,122 @@ fn a_spoken_clip_is_heard_on_the_mac_then_sent_or_filed() {
     assert_eq!(client.post_bytes("tasks/1/message", "application/json", &big).unwrap().0, 413);
 }
 
+/// What the shell was sent but the feed's looks.
+fn asks(shell: &Mutex<Shell>) -> Vec<Ask> {
+    shell.lock().unwrap().sent.iter().filter(|ask| **ask != Ask::Observe).cloned().collect()
+}
+
+/// The writes the shell was sent: what a said action carried out.
+fn writes(shell: &Mutex<Shell>) -> Vec<Ask> {
+    let read = |ask: &Ask| matches!(ask, Ask::Machine | Ask::Tasks | Ask::Cards | Ask::Conversation(_));
+    asks(shell).into_iter().filter(|ask| !read(ask)).collect()
+}
+
+#[test]
+fn a_said_clip_is_routed_by_the_secretary_and_held_for_its_cancel() {
+    use ottospace_remote::wav;
+    let (_server, client, shell, given) = start_said();
+    let say = |path: &str, samples: usize| client.post_bytes(path, "audio/wav", &wav::file(&vec![5; samples])).unwrap();
+    let hold = ottospace_remote::say::HOLD + Duration::from_millis(400);
+
+    // A message: replied at once, held, then sent by the message route's ask.
+    let (status, body) = say("say?focus=&pane=list&gaze=1&cursor=1", 1600);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        (&body["heard"], &body["action"], &body["target"], &body["title"], &body["text"], &body["commitsIn"]),
+        (
+            &json!("heard 1600 samples"),
+            &json!("message"),
+            &json!(1),
+            &json!("Rebase"),
+            &json!("Keep ours"),
+            &json!(1.5)
+        )
+    );
+    assert!(body["fallback"].is_null() && body["id"].is_u64(), "{body}");
+    let input = given.lock().unwrap().clone();
+    assert!(input.starts_with("<words>heard 1600 samples</words>"), "{input}");
+    assert!(input.contains(r#""gaze":1"#) && input.contains(r#""pane":"list""#), "the context: {input}");
+    assert!(input.contains("Two conflicts.") && input.contains("Ours or main's?"), "what it reads: {input}");
+    assert_eq!(writes(&shell), [], "nothing yet: its cancel window");
+    thread::sleep(hold);
+    assert_eq!(writes(&shell), [Ask::Message { task: 1, text: "Keep ours".into() }]);
+    // Too late to cancel: what it answered.
+    let (status, late) = client.post(&format!("say/{}/cancel", body["id"]), &json!({})).unwrap();
+    assert_eq!((status, &late["result"]["status"]), (409, &json!(200)), "{late}");
+
+    // Cancelled in its window: never carried out.
+    let (_, body) = say("say", 1700);
+    assert_eq!((&body["action"], &body["text"], &body["repo"]), (&json!("new"), &json!("fix it"), &json!("app")));
+    let (status, cancelled) = client.post(&format!("say/{}/cancel", body["id"]), &json!({})).unwrap();
+    assert_eq!((status, &cancelled["cancelled"]), (200, &json!(true)));
+    thread::sleep(hold);
+    assert_eq!(writes(&shell).len(), 1, "the new task was not filed");
+    assert_eq!(client.post("say/999/cancel", &json!({})).unwrap().0, 404);
+
+    // An answer: the card's ticket, the option picked.
+    let (_, body) = say("say", 1800);
+    assert_eq!((&body["action"], &body["text"]), (&json!("answer"), &json!("Ours")));
+    thread::sleep(hold);
+    assert_eq!(writes(&shell)[1], Ask::Answer { task: 1, ticket: 7, answers: vec![vec![1]] });
+
+    // The device's own actions and a reply: no hold, nothing sent.
+    let before = writes(&shell).len();
+    let (_, open) = say("say", 1900);
+    assert_eq!(
+        (&open["action"], &open["target"], &open["commitsIn"], &open["id"]),
+        (&json!("open"), &json!(1), &json!(0), &json!(null))
+    );
+    let (_, reply) = say("say?focus=1", 2000);
+    assert_eq!((&reply["action"], &reply["text"]), (&json!("reply"), &json!("It has two conflicts.")));
+    thread::sleep(hold);
+    assert_eq!(writes(&shell).len(), before);
+}
+
+#[test]
+fn the_secretary_failing_falls_back_to_voices_rule_and_says_so() {
+    use ottospace_remote::wav;
+    let (_server, client, shell, _) = start_said();
+    let say = |path: &str, samples: usize| client.post_bytes(path, "audio/wav", &wav::file(&vec![5; samples])).unwrap();
+    // The model down, focus on a task: a message to it of the words.
+    let (_, body) = say("say?focus=1", 2100);
+    assert_eq!(
+        (&body["action"], &body["target"], &body["text"]),
+        (&json!("message"), &json!(1), &json!("heard 2100 samples"))
+    );
+    assert!(body["fallback"].as_str().is_some_and(|why| why.contains("the model is down")), "{body}");
+    // Its answer made up a task, the list focused: a new task of the words.
+    let (_, body) = say("say", 2200);
+    assert_eq!((&body["action"], &body["text"]), (&json!("new"), &json!("heard 2200 samples")));
+    assert!(body["fallback"].as_str().is_some_and(|why| why.contains("task 42 is not listed")), "{body}");
+    thread::sleep(ottospace_remote::say::HOLD + Duration::from_millis(400));
+    assert_eq!(
+        writes(&shell),
+        [
+            Ask::Message { task: 1, text: "heard 2100 samples".into() },
+            Ask::NewTask { text: "heard 2200 samples".into(), repo: None }
+        ]
+    );
+}
+
+#[test]
+fn a_said_action_needs_its_routes_grant() {
+    use ottospace_remote::wav;
+    let (_server, client, shell, _) = start_said();
+    shell.lock().unwrap().read_only = true;
+    let say = |path: &str, samples: usize| client.post_bytes(path, "audio/wav", &wav::file(&vec![5; samples])).unwrap();
+    for samples in [1600, 1700, 1800] {
+        let (status, body) = say("say", samples);
+        assert_eq!((status, &body["heard"]), (403, &json!(format!("heard {samples} samples"))), "{body}");
+    }
+    // Reading needs no more: opening a task and a reply are the device's alone.
+    assert_eq!(say("say", 1900).0, 200);
+    assert_eq!(say("say", 2000).0, 200);
+    // A clip refused before it was heard says so as voice does.
+    assert_eq!(client.post_bytes("say", "text/plain", b"hi").unwrap().0, 415);
+    assert_eq!(writes(&shell), []);
+}
+
 #[test]
 fn changes_waits_for_a_change_and_names_its_topics() {
     let (_server, client, shell) = start();
@@ -217,7 +378,13 @@ fn a_stopped_server_closes_its_port() {
     drop(server);
     assert!(std::net::TcpStream::connect(addr).is_err(), "closed once dropped");
     // Its port is free at once: a restart (a setting changed) binds it again.
-    let config = Config { addrs: vec![addr], token: "s3cret".into(), epoch: "e2".into(), transcribe: transcriber() };
+    let config = Config {
+        addrs: vec![addr],
+        token: "s3cret".into(),
+        epoch: "e2".into(),
+        transcribe: transcriber(),
+        secretary: secretary(Arc::default()),
+    };
     assert!(Server::start(config, channel().0, |_| {}).is_ok());
 }
 

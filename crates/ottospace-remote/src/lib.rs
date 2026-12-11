@@ -7,6 +7,7 @@ pub mod client;
 pub mod feed;
 pub mod http;
 pub mod route;
+pub mod say;
 pub mod server;
 pub mod wav;
 pub mod ws;

@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use crate::collect::random_hex;
 use crate::{Workspace, config, event_log, tags};
 
+mod secretary;
 mod voice;
 
 /// How often the interfaces' addresses are read again: a new Wi-Fi address moves the listener.
@@ -204,6 +205,7 @@ impl Listener {
             token: token(home)?,
             epoch: random_hex(8)?,
             transcribe: voice::transcriber(),
+            secretary: secretary::secretary(),
         };
         let (calls, received) = channel();
         // The ticker's look for changes is routine: it must not keep the loop at full rate.

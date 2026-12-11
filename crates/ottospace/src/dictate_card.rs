@@ -84,6 +84,17 @@ fn translate(words: &str, folder: &str, shell: &str) -> Result<String, String> {
 /// Also the summarizer's (`task_names`).
 pub(crate) fn no_tools_answer(argv: ottospace_agents::Argv, input: &str, name: &str) -> Result<String, String> {
     let (script, args, path) = crate::talk::shell_run(argv.program, &argv.args, None)?;
+    no_tools_run(script, args, path, input, name)
+}
+
+/// `no_tools_answer` with the login shell's script and arguments made: also the secretary's.
+pub(crate) fn no_tools_run(
+    script: &str,
+    args: Vec<String>,
+    path: Option<(&str, String)>,
+    input: &str,
+    name: &str,
+) -> Result<String, String> {
     // As an agent runs: the user's login shell finds `claude`; the arguments are positional. From
     // an empty folder of its own (`name`), never a pane's: no repository's `.claude` (its hooks) or
     // `CLAUDE.md` loads.

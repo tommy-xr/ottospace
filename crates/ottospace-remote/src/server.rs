@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use crate::feed::Feed;
 use crate::http;
 use crate::route::{Route, route};
+use crate::say::{self, Context, Facts, Holds, Late, Secretary};
 use crate::wav;
 use crate::ws::{self, Message};
 
@@ -85,6 +86,8 @@ pub struct Config {
     /// Made anew each time the listener starts: a device that saw another starts over.
     pub epoch: String,
     pub transcribe: Transcribe,
+    /// The secretary's model (`POST say`).
+    pub secretary: Secretary,
 }
 
 /// The most connections at once, a WebSocket's included.
@@ -106,6 +109,9 @@ struct Shared {
     token: String,
     epoch: String,
     transcribe: Transcribe,
+    secretary: Secretary,
+    /// Said actions in their cancel window (`POST say`).
+    holds: Mutex<Holds>,
     calls: Sender<Call>,
     wake: Box<dyn Fn(bool) + Send + Sync>,
     feed: Mutex<Feed>,
@@ -161,6 +167,8 @@ impl Server {
             token: config.token,
             epoch: config.epoch,
             transcribe: config.transcribe,
+            secretary: config.secretary,
+            holds: Mutex::new(Holds::default()),
             calls,
             wake: Box::new(wake),
             feed: Mutex::new(Feed::default()),
@@ -229,13 +237,13 @@ fn accept(listener: TcpListener, shared: Arc<Shared>) {
 }
 
 /// One connection: one request, or a WebSocket. The path is never logged: it holds the token.
-fn serve(stream: TcpStream, shared: &Shared) {
+fn serve(stream: TcpStream, shared: &Arc<Shared>) {
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let Ok(mut out) = stream.try_clone() else { return };
     let mut reader = BufReader::new(Timed { stream, until: Some(Instant::now() + READ_TIMEOUT) });
     // A spoken clip's body may be a minute of sound; any other, a little JSON.
     let most = |request: &http::Request| match route(&request.method, &request.target, &shared.token) {
-        Ok(Route::Voice { .. }) => wav::MAX_BYTES,
+        Ok(Route::Voice { .. } | Route::Say(_)) => wav::MAX_BYTES,
         _ => http::MAX_BODY,
     };
     let request = match http::read(&mut reader, most) {
@@ -246,6 +254,8 @@ fn serve(stream: TcpStream, shared: &Shared) {
         Err(status) => http::error(status),
         Ok(Route::Events) => return events(reader, out, &request, shared),
         Ok(Route::Voice { task }) => voice(task, &request, shared),
+        Ok(Route::Say(context)) => said_to(context, &request, shared),
+        Ok(Route::SayCancel(id)) => cancel(id, shared),
         Ok(route) => respond(route, &request.body, shared),
     };
     let _ = out.write_all(&reply);
@@ -326,8 +336,8 @@ fn respond(route: Route, body: &[u8], shared: &Shared) -> Vec<u8> {
             None => http::error(400),
         },
         Route::Events => http::error(426),
-        // Served by `voice`, its body not JSON.
-        Route::Voice { .. } => http::error(400),
+        // Served by `voice`, `said_to` and `cancel`.
+        Route::Voice { .. } | Route::Say(_) | Route::SayCancel(_) => http::error(400),
     }
 }
 
@@ -340,27 +350,10 @@ fn said(status: u16, why: &str) -> Vec<u8> {
 /// to task `task`, or a new task. `{"text": "...", "task": 7, "created": false}`. Refused after it
 /// was heard, the error says the words too, so the device keeps them. The sound is dropped here.
 fn voice(task: Option<u32>, request: &http::Request, shared: &Shared) -> Vec<u8> {
-    let kind = request.header("content-type").and_then(|t| t.split(';').next()).map(str::trim);
-    let wav =
-        kind.is_some_and(|t| ["audio/wav", "audio/x-wav", "audio/wave"].iter().any(|k| t.eq_ignore_ascii_case(k)));
-    if !wav {
-        return said(415, "send the clip as audio/wav");
-    }
-    let samples = match wav::samples(&request.body) {
-        Ok(samples) => samples,
-        Err(wav::Refused::Malformed) => return said(400, "not a WAV file, or one cut short"),
-        Err(wav::Refused::Format(why)) => return said(422, &why),
-        Err(wav::Refused::TooLong) => return said(413, "the clip is over a minute"),
+    let text = match hear(request, shared) {
+        Ok(text) => text,
+        Err(refused) => return refused,
     };
-    let heard = (shared.transcribe)(&samples);
-    drop(samples);
-    let text = match heard {
-        Ok(text) => text.trim().to_string(),
-        Err(why) => return said(503, &why),
-    };
-    if text.is_empty() {
-        return said(422, "heard no words");
-    }
     let ask = match task {
         Some(task) => Ask::Message { task, text: text.clone() },
         None => Ask::NewTask { text: text.clone(), repo: None },
@@ -376,6 +369,118 @@ fn voice(task: Option<u32>, request: &http::Request, shared: &Shared) -> Vec<u8>
             http::response(status, &body.to_string())
         }
         _ => http::response(503, &json!({ "error": http::reason(503), "text": text }).to_string()),
+    }
+}
+
+/// A spoken clip's words, or the refusal to send: not WAV, the wrong format, too long, the
+/// recogniser failing, or no words heard. The sound is dropped here.
+fn hear(request: &http::Request, shared: &Shared) -> Result<String, Vec<u8>> {
+    let kind = request.header("content-type").and_then(|t| t.split(';').next()).map(str::trim);
+    let wav =
+        kind.is_some_and(|t| ["audio/wav", "audio/x-wav", "audio/wave"].iter().any(|k| t.eq_ignore_ascii_case(k)));
+    if !wav {
+        return Err(said(415, "send the clip as audio/wav"));
+    }
+    let samples = match wav::samples(&request.body) {
+        Ok(samples) => samples,
+        Err(wav::Refused::Malformed) => return Err(said(400, "not a WAV file, or one cut short")),
+        Err(wav::Refused::Format(why)) => return Err(said(422, &why)),
+        Err(wav::Refused::TooLong) => return Err(said(413, "the clip is over a minute")),
+    };
+    let heard = (shared.transcribe)(&samples);
+    drop(samples);
+    let text = match heard {
+        Ok(text) => text.trim().to_string(),
+        Err(why) => return Err(said(503, &why)),
+    };
+    if text.is_empty() {
+        return Err(said(422, "heard no words"));
+    }
+    Ok(text)
+}
+
+/// A spoken clip for the secretary (`say`): its words, with the device's context and the shell's
+/// lists, routed to one action. An action with side effects is held `say::HOLD` for its cancel,
+/// then carried out by its own route's ask (its grants and checks as there); the reply is at once:
+/// `{"id", "heard", "action", "target", "title", "text", "commitsIn"}`, and `fallback` (why) when
+/// the model failed and `POST voice`'s rule chose. Refused once heard, the error says `heard` too.
+fn said_to(context: Context, request: &http::Request, shared: &Arc<Shared>) -> Vec<u8> {
+    let heard = match hear(request, shared) {
+        Ok(text) => text,
+        Err(refused) => return refused,
+    };
+    let refuse = |status: u16, why: &str| http::response(status, &json!({ "error": why, "heard": heard }).to_string());
+    let seq = shared.seq();
+    let read = |ask: Ask| match shared.ask(ask) {
+        Some(Reply::Json(200, body)) => Some(body),
+        _ => None,
+    };
+    let (Some(machine), Some(listed), Some(cards)) = (read(Ask::Machine), read(Ask::Tasks), read(Ask::Cards)) else {
+        return refuse(503, http::reason(503));
+    };
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let mut facts = Facts {
+        tasks: list(&listed["tasks"]),
+        repos: list(&listed["repos"]).iter().filter_map(|r| r.as_str().map(String::from)).collect(),
+        cards: list(&cards["cards"]),
+        conversations: Vec::new(),
+    };
+    // What "this" may be: the task looked at, then the one focused.
+    let mut about: Vec<u32> = context.gaze.into_iter().chain(context.focus).collect();
+    about.dedup();
+    for task in about {
+        if let Some(conversation) = read(Ask::Conversation(task)) {
+            facts.conversations.push((task, conversation));
+        }
+    }
+    let answer = (shared.secretary)(&say::input(&heard, &context, &facts));
+    let (decision, fallback) = match answer.and_then(|answer| say::parse(&answer, &facts)) {
+        Ok(decision) => (decision, None),
+        Err(why) => (say::fallback(&heard, &context, &facts), Some(format!("the secretary failed ({why}): as voice"))),
+    };
+    if let Some(grant) = say::grant(&decision)
+        && machine["grants"][grant] != true
+    {
+        return refuse(
+            403,
+            &format!("this device may not {}", if grant == "start" { "start tasks" } else { "answer" }),
+        );
+    }
+    let mut body = say::shown(&decision, &facts);
+    body["heard"] = heard.into();
+    body["fallback"] = fallback.into();
+    let Some(ask) = say::commit(&decision, &facts) else {
+        (body["id"], body["commitsIn"]) = (Value::Null, 0.into());
+        return stamped(200, body, seq, &shared.epoch);
+    };
+    let id = shared.holds.lock().unwrap_or_else(|e| e.into_inner()).hold();
+    (body["id"], body["commitsIn"]) = (id.into(), say::HOLD.as_secs_f64().into());
+    let holding = shared.clone();
+    thread::spawn(move || {
+        thread::sleep(say::HOLD);
+        let go = holding.holds.lock().unwrap_or_else(|e| e.into_inner()).take(id);
+        if !go || holding.stop.load(SeqCst) {
+            return;
+        }
+        let result = match holding.ask(ask) {
+            Some(Reply::Json(status, body)) => json!({ "status": status, "body": body }),
+            _ => json!({ "status": 503, "body": { "error": http::reason(503) } }),
+        };
+        holding.holds.lock().unwrap_or_else(|e| e.into_inner()).done(id, result);
+    });
+    stamped(200, body, seq, &shared.epoch)
+}
+
+/// `POST say/<id>/cancel`: `{"cancelled": true}` while it waits; 409 once carried out, with what
+/// it answered (`result`); 404 for no such id.
+fn cancel(id: u64, shared: &Shared) -> Vec<u8> {
+    let cancelled = shared.holds.lock().unwrap_or_else(|e| e.into_inner()).cancel(id);
+    match cancelled {
+        Ok(()) => stamped(200, json!({ "id": id, "cancelled": true }), shared.seq(), &shared.epoch),
+        Err(Late::Committed(result)) => {
+            http::response(409, &json!({ "error": "already carried out", "id": id, "result": result }).to_string())
+        }
+        Err(Late::Unknown) => said(404, "no such said action"),
     }
 }
 
