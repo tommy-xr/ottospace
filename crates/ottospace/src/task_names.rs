@@ -24,9 +24,13 @@ fn summarize(
         let stand_in = std::env::var(stand_in).map_err(|_| "no summarizer in a test run")?;
         return answer(Command::new(stand_in), input);
     }
+    no_tools_answer(argv(system)?, input, "ottospace-summarize")
+}
+
+/// The summarizer's `claude -p` told `system`, on its model (`summarize.model`): also the secretary's.
+pub(crate) fn argv(system: fn(&str) -> Option<ottospace_agents::Argv>) -> Result<ottospace_agents::Argv, String> {
     let settings = config::live().summarize.clone().unwrap_or_default();
-    let argv = system(settings.model()).ok_or("summarize.model is no model")?;
-    no_tools_answer(argv, input, "ottospace-summarize")
+    system(settings.model()).ok_or_else(|| "summarize.model is no model".into())
 }
 
 impl Workspace {

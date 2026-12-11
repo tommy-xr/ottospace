@@ -236,11 +236,15 @@ fn a_said_clip_is_routed_by_the_secretary_and_held_for_its_cancel() {
     assert!(input.contains(r#""gaze":1"#) && input.contains(r#""pane":"list""#), "the context: {input}");
     assert!(input.contains("Two conflicts.") && input.contains("Ours or main's?"), "what it reads: {input}");
     assert_eq!(writes(&shell), [], "nothing yet: its cancel window");
+    let state = |id: &Value| client.get(&format!("say/{id}")).unwrap().1;
+    assert_eq!(state(&body["id"])["state"], "waiting");
     thread::sleep(hold);
     assert_eq!(writes(&shell), [Ask::Message { task: 1, text: "Keep ours".into() }]);
     // Too late to cancel: what it answered.
     let (status, late) = client.post(&format!("say/{}/cancel", body["id"]), &json!({})).unwrap();
     assert_eq!((status, &late["result"]["status"]), (409, &json!(200)), "{late}");
+    let carried = state(&body["id"]);
+    assert_eq!((&carried["state"], &carried["result"]["body"]["sent"]), (&json!("carried_out"), &json!(true)));
 
     // Cancelled in its window: never carried out.
     let (_, body) = say("say", 1700);
@@ -249,7 +253,9 @@ fn a_said_clip_is_routed_by_the_secretary_and_held_for_its_cancel() {
     assert_eq!((status, &cancelled["cancelled"]), (200, &json!(true)));
     thread::sleep(hold);
     assert_eq!(writes(&shell).len(), 1, "the new task was not filed");
+    assert_eq!(state(&body["id"])["state"], "cancelled");
     assert_eq!(client.post("say/999/cancel", &json!({})).unwrap().0, 404);
+    assert_eq!(client.get("say/999").unwrap().0, 404);
 
     // An answer: the card's ticket, the option picked.
     let (_, body) = say("say", 1800);

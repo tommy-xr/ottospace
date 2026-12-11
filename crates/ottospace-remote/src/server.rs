@@ -168,7 +168,7 @@ impl Server {
             epoch: config.epoch,
             transcribe: config.transcribe,
             secretary: config.secretary,
-            holds: Mutex::new(Holds::default()),
+            holds: Mutex::new(Holds::after(now_ms())),
             calls,
             wake: Box::new(wake),
             feed: Mutex::new(Feed::default()),
@@ -254,8 +254,26 @@ fn serve(stream: TcpStream, shared: &Arc<Shared>) {
         Err(status) => http::error(status),
         Ok(Route::Events) => return events(reader, out, &request, shared),
         Ok(Route::Voice { task }) => voice(task, &request, shared),
-        Ok(Route::Say(context)) => said_to(context, &request, shared),
+        Ok(Route::Say(context)) => {
+            let (reply, held) = said_to(context, &request, shared);
+            let written = out.write_all(&reply).is_ok();
+            // Its window starts once the device has its id: one it never got is not carried out.
+            if let Some((id, ask)) = held {
+                match written {
+                    true => hold(id, ask, shared.clone()),
+                    false => drop(shared.holds.lock().unwrap_or_else(|e| e.into_inner()).cancel(id)),
+                }
+            }
+            return;
+        }
         Ok(Route::SayCancel(id)) => cancel(id, shared),
+        Ok(Route::SaidState(id)) => {
+            let state = shared.holds.lock().unwrap_or_else(|e| e.into_inner()).state(id);
+            match state {
+                Some(state) => stamped(200, state, shared.seq(), &shared.epoch),
+                None => said(404, "no such said action"),
+            }
+        }
         Ok(route) => respond(route, &request.body, shared),
     };
     let _ = out.write_all(&reply);
@@ -337,7 +355,7 @@ fn respond(route: Route, body: &[u8], shared: &Shared) -> Vec<u8> {
         },
         Route::Events => http::error(426),
         // Served by `voice`, `said_to` and `cancel`.
-        Route::Voice { .. } | Route::Say(_) | Route::SayCancel(_) => http::error(400),
+        Route::Voice { .. } | Route::Say(_) | Route::SayCancel(_) | Route::SaidState(_) => http::error(400),
     }
 }
 
@@ -404,10 +422,11 @@ fn hear(request: &http::Request, shared: &Shared) -> Result<String, Vec<u8>> {
 /// then carried out by its own route's ask (its grants and checks as there); the reply is at once:
 /// `{"id", "heard", "action", "target", "title", "text", "commitsIn"}`, and `fallback` (why) when
 /// the model failed and `POST voice`'s rule chose. Refused once heard, the error says `heard` too.
-fn said_to(context: Context, request: &http::Request, shared: &Arc<Shared>) -> Vec<u8> {
+/// With the reply, a held action's id and ask: its window starts once the reply is written (`hold`).
+fn said_to(context: Context, request: &http::Request, shared: &Shared) -> (Vec<u8>, Option<(u64, Ask)>) {
     let heard = match hear(request, shared) {
         Ok(text) => text,
-        Err(refused) => return refused,
+        Err(refused) => return (refused, None),
     };
     let refuse = |status: u16, why: &str| http::response(status, &json!({ "error": why, "heard": heard }).to_string());
     let seq = shared.seq();
@@ -416,7 +435,7 @@ fn said_to(context: Context, request: &http::Request, shared: &Arc<Shared>) -> V
         _ => None,
     };
     let (Some(machine), Some(listed), Some(cards)) = (read(Ask::Machine), read(Ask::Tasks), read(Ask::Cards)) else {
-        return refuse(503, http::reason(503));
+        return (refuse(503, http::reason(503)), None);
     };
     let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
     let mut facts = Facts {
@@ -425,9 +444,13 @@ fn said_to(context: Context, request: &http::Request, shared: &Arc<Shared>) -> V
         cards: list(&cards["cards"]),
         conversations: Vec::new(),
     };
-    // What "this" may be: the task looked at, then the one focused.
-    let mut about: Vec<u32> = context.gaze.into_iter().chain(context.focus).collect();
-    about.dedup();
+    // What "this" may be: the task looked at, the one focused, the one under the cursor.
+    let mut about: Vec<u32> = Vec::new();
+    for task in context.gaze.into_iter().chain(context.focus).chain(context.cursor) {
+        if !about.contains(&task) {
+            about.push(task);
+        }
+    }
     for task in about {
         if let Some(conversation) = read(Ask::Conversation(task)) {
             facts.conversations.push((task, conversation));
@@ -441,34 +464,41 @@ fn said_to(context: Context, request: &http::Request, shared: &Arc<Shared>) -> V
     if let Some(grant) = say::grant(&decision)
         && machine["grants"][grant] != true
     {
-        return refuse(
-            403,
-            &format!("this device may not {}", if grant == "start" { "start tasks" } else { "answer" }),
-        );
+        let why = format!("this device may not {}", if grant == "start" { "start tasks" } else { "answer" });
+        return (refuse(403, &why), None);
     }
     let mut body = say::shown(&decision, &facts);
     body["heard"] = heard.into();
     body["fallback"] = fallback.into();
     let Some(ask) = say::commit(&decision, &facts) else {
         (body["id"], body["commitsIn"]) = (Value::Null, 0.into());
-        return stamped(200, body, seq, &shared.epoch);
+        return (stamped(200, body, seq, &shared.epoch), None);
     };
     let id = shared.holds.lock().unwrap_or_else(|e| e.into_inner()).hold();
     (body["id"], body["commitsIn"]) = (id.into(), say::HOLD.as_secs_f64().into());
-    let holding = shared.clone();
+    (stamped(200, body, seq, &shared.epoch), Some((id, ask)))
+}
+
+/// Said action `id` carried out by `ask` once `say::HOLD` passes, unless cancelled meanwhile.
+fn hold(id: u64, ask: Ask, shared: Arc<Shared>) {
     thread::spawn(move || {
         thread::sleep(say::HOLD);
-        let go = holding.holds.lock().unwrap_or_else(|e| e.into_inner()).take(id);
-        if !go || holding.stop.load(SeqCst) {
+        let go = shared.holds.lock().unwrap_or_else(|e| e.into_inner()).take(id);
+        if !go || shared.stop.load(SeqCst) {
             return;
         }
-        let result = match holding.ask(ask) {
+        let result = match shared.ask(ask) {
             Some(Reply::Json(status, body)) => json!({ "status": status, "body": body }),
             _ => json!({ "status": 503, "body": { "error": http::reason(503) } }),
         };
-        holding.holds.lock().unwrap_or_else(|e| e.into_inner()).done(id, result);
+        shared.holds.lock().unwrap_or_else(|e| e.into_inner()).done(id, result);
     });
-    stamped(200, body, seq, &shared.epoch)
+}
+
+/// The clock in ms since 1970: said actions' first id.
+fn now_ms() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    u64::try_from(since.as_millis()).unwrap_or_default()
 }
 
 /// `POST say/<id>/cancel`: `{"cancelled": true}` while it waits; 409 once carried out, with what

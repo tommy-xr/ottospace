@@ -4,34 +4,30 @@
 //! one (a private instance a person talks to from a headset).
 
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use ottospace_remote::say::Secretary;
 
-use crate::config;
-use crate::dictate_card::{answer, no_tools_answer, no_tools_run};
+use crate::dictate_card::{answer, no_tools_run};
 
 const NAME: &str = "ottospace-secretary";
 
+/// One call at a time: a crowd of clips starts no crowd of CLIs.
+static ONE: Mutex<()> = Mutex::new(());
+
 pub(crate) fn secretary() -> Secretary {
-    let test = std::env::var_os("OTTOSPACE_E2E").is_some();
-    if test && std::env::var_os("OTTOSPACE_VOICE_REAL").is_none() {
+    if std::env::var_os("OTTOSPACE_E2E").is_some() && std::env::var_os("OTTOSPACE_VOICE_REAL").is_none() {
         let stand_in = std::env::var_os("OTTOSPACE_SECRETARY");
         return Arc::new(move |input| match &stand_in {
             Some(program) => answer(Command::new(program), input),
             None => Err("no secretary in a test run".into()),
         });
     }
-    Arc::new(move |input| {
-        let settings = config::live().summarize.clone().unwrap_or_default();
-        let argv = ottospace_agents::secretary::claude(settings.model()).ok_or("summarize.model is no model")?;
-        match test {
-            // The user's own `claude`, not the test run's stand-ins.
-            true => {
-                let (script, args) = ottospace_core::agents::shell_run(argv.program, &argv.args, None);
-                no_tools_run(script, args, None, input, NAME)
-            }
-            false => no_tools_answer(argv, input, NAME),
-        }
+    Arc::new(|input| {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let argv = crate::task_names::argv(ottospace_agents::secretary::claude)?;
+        // The user's own `claude`, never a test run's stand-in (`talk::shell_run`'s).
+        let (script, args) = ottospace_core::agents::shell_run(argv.program, &argv.args, None);
+        no_tools_run(script, args, None, input, NAME)
     })
 }

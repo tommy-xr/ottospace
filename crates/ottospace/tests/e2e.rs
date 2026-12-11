@@ -3393,8 +3393,14 @@ fn a_remote_device_says_what_to_do_and_the_secretary_routes_it() {
     let given_now = std::fs::read_to_string(&given).unwrap();
     assert!(given_now.starts_with("<words>tell it to run the tests</words>") && given_now.contains("fix the login"));
     otto.wait_for("the said message sent", |_| stdin().contains("Run the tests").then_some(()));
-    let (status, late) = device.post(&format!("say/{}/cancel", decided["id"]), &json!({})).unwrap();
-    assert_eq!((status, &late["result"]["body"]["sent"]), (409, &json!(true)), "{late}");
+    let (status, _) = device.post(&format!("say/{}/cancel", decided["id"]), &json!({})).unwrap();
+    assert_eq!(status, 409, "too late");
+    // What it answered, once in (a moment after the agent has it).
+    let said_state = otto.wait_for("the message's answer", |_| {
+        let state = device.get(&format!("say/{}", decided["id"])).unwrap().1;
+        (!state["result"].is_null()).then_some(state)
+    });
+    assert_eq!(said_state["result"]["body"]["sent"], true, "{said_state}");
 
     // A new task, cancelled in its window: not filed.
     let count = || device.get("tasks").unwrap().1["tasks"].as_array().unwrap().len();

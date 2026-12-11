@@ -41,6 +41,9 @@ pub enum Route {
     Say(Context),
     /// `POST say/<id>/cancel`: a said action held for its cancel window is not carried out.
     SayCancel(u64),
+    /// `GET say/<id>`: a said action's state, `waiting`, `cancelled` or `carried_out`, and once
+    /// it has an answer, its `result`.
+    SaidState(u64),
 }
 
 /// `method` on `target`, if `token` is its token. `Err`: 404 (no such path, or another token) or
@@ -89,6 +92,7 @@ pub fn route(method: &str, target: &str, token: &str) -> Result<Route, u16> {
             let pane = param("pane").filter(word).map(String::from);
             (Route::Say(Context { focus: task("focus")?, pane, gaze: task("gaze")?, cursor: task("cursor")? }), true)
         }
+        ["say", said] => (Route::SaidState(said.parse::<u64>().map_err(|_| 404u16)?), false),
         ["say", said, "cancel"] => (Route::SayCancel(said.parse::<u64>().map_err(|_| 404u16)?), true),
         _ => return Err(404),
     };
@@ -134,6 +138,7 @@ mod tests {
         let odd = Context { focus: Some(3), ..Context::default() };
         assert_eq!(r("POST", "/v1/tok/say?focus=3&pane=a%20b"), Ok(Route::Say(odd)), "a pane that is no word is none");
         assert_eq!(r("POST", "/v1/tok/say/12/cancel"), Ok(Route::SayCancel(12)));
+        assert_eq!(r("GET", "/v1/tok/say/12"), Ok(Route::SaidState(12)));
     }
 
     #[test]

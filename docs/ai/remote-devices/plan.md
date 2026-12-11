@@ -617,6 +617,7 @@ says its `text` beside the error, so the device keeps the words.
 | `POST voice?task=<id>`, `POST voice` | A clip (`Content-Type: audio/wav`), heard on the Mac, then a message to `id`, or a new task. `{"text":"…","task":2,"created":true}` |
 | `POST say?focus=<id>&pane=<kind>&gaze=<id>&cursor=<id>` | A clip, heard on the Mac, then routed by the secretary to one action (below). `{"id":4,"heard":"…","action":"message","target":1,"title":"…","text":"…","commitsIn":1.5}` |
 | `POST say/<id>/cancel` | The said action not carried out, while it waits. `{"id":4,"cancelled":true}`; `409` once carried out |
+| `GET say/<id>` | A said action's `state`: `waiting`, `cancelled` or `carried_out`, and once in, its `result` (`{"status","body"}`) |
 
 ```
 GET tasks
@@ -705,8 +706,8 @@ GET changes?since=3&wait=20000
 optional (empty is none): `focus`, the task of the focused pane (none while the list is focused);
 `pane`, that pane's kind (`list`, `conversation`, `terminal`, `changes`, … a plain word); `gaze`,
 the task of a pane they look at; `cursor`, the task under the list's cursor. The Mac hears the clip
-as `voice` does, reads the tasks, repositories, question cards and the conversations of the `gaze`
-and `focus` tasks, and gives them with the words to the summarizer's model (`summarize.model`,
+as `voice` does, reads the tasks, repositories, question cards and the conversations of the `gaze`,
+`focus` and `cursor` tasks, and gives them with the words to the summarizer's model (`summarize.model`,
 haiku by default; `claude -p` with no tools, the words and lists data in its prompt). Its one line
 of JSON is checked against those lists, then is one action:
 
@@ -718,18 +719,25 @@ of JSON is checked against those lists, then is one action:
 | `open` | the task | null | by the device, now |
 | `next` | the first card's task, or null | null | by the device, now |
 | `back` | null | null | by the device, now |
-| `reply` | the task it is about, or null | words to show ("summarize this") | nothing; the device shows it |
+| `reply` | the task it is about, or null | words to show ("summarize this"), 400 characters at most | nothing; the device shows it |
 
-The task: one the words name first, then `gaze`, then `focus`, then a new task. `title` is the
-target's title. A held action (`commitsIn: 1.5`, an `id`) is carried out by its route's own ask,
-with its grants and checks; a device refused a grant is told `403` at once, with `heard`. What it
-answered is in a late cancel's `409` (`result`); a refusal then (the task done, its queue full) is
-seen only there and on the feed. `open`, `next`, `back` and `reply` hold nothing (`id: null`,
+The task: one the words name first, then `gaze`, then `focus`, then a new task (a reply's "this"
+falls to `cursor` last). `title` is the target's title. A held action (`commitsIn: 1.5`, an `id`)
+waits from when its reply is written (a reply that could not be written carries out nothing), then
+is carried out by its route's own ask, with its grants and checks; a device refused a grant is told
+`403` at once, with `heard`. What it answered (a refusal too: the task done, its queue full) is in
+`GET say/<id>` and a late cancel's `409` (`result`). Ids start at the Mac's clock in ms, so a cancel
+meant for a listener before a restart names none of the new ones. `open`, `next`, `back` and `reply` hold nothing (`id: null`,
 `commitsIn: 0`). When the model fails (no answer in 30 s, no JSON, an id or option not listed),
 `voice`'s rule chooses: a message to `focus` if listed, else a new task of the words; `fallback`
 says why. Held actions are kept in memory, the last 64 settled for a cancel's answer; a restart
 forgets them. Latency: the recogniser about 1.4 s for a short clip, the model 4 to 8 s, most of it
-`claude -p` starting.
+`claude -p` starting; one model call runs at a time.
+
+**Risk.** The model reads the tasks' titles and conversations, which carry agents' and tools'
+words: text there can steer which task a message goes to, what it says, or which option an
+answer picks. Every action with side effects shows the device its target and text and waits
+1.5 s for a cancel; that window is the guard.
 
 **WebSocket** (`GET events`, plain `ws://`). From the Mac, one JSON text message each:
 
