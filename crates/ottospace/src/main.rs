@@ -3017,6 +3017,11 @@ impl Workspace {
                 cx.notify();
                 continue;
             }
+            if let Some(reply) = self.remote.filed(call) {
+                let known = compose::Known { names: names.unwrap_or_default(), paths, entries: Vec::new() };
+                self.remote_filed(reply, line, known, window, cx);
+                continue;
+            }
             let Some(at) = self.filing.iter().position(|(number, _, _)| *number == call) else { continue };
             let (_, filing, reply) = self.filing.remove(at);
             let known = compose::Known { names: names.unwrap_or_default(), paths, entries: Vec::new() };
@@ -3194,6 +3199,7 @@ impl Workspace {
             || !self.launching.is_empty()
             || !self.settling.is_empty()
             || !self.filing.is_empty()
+            || self.remote.filing()
             || !self.pending.is_empty()
             || !self.held_effects.is_empty()
             || self.dragging.is_some()

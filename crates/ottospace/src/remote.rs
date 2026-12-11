@@ -8,19 +8,20 @@ use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Window};
 use ottospace_core::features::Feature;
 use ottospace_core::model::remote::{Grants, Refused};
-use ottospace_core::settings;
-use ottospace_core::{Action, Effect, Origin};
+use ottospace_core::{Action, Effect, Origin, compose, settings};
 use ottospace_remote::server::{Ask, Call, Config, Reply, Server};
 use serde_json::{Value, json};
 
 use crate::collect::random_hex;
-use crate::{Workspace, config, event_log};
+use crate::{Workspace, config, event_log, tags};
+
+mod voice;
 
 /// How often the interfaces' addresses are read again: a new Wi-Fi address moves the listener.
 const ADDRESSES_EVERY: Duration = Duration::from_secs(5);
@@ -33,6 +34,8 @@ pub(crate) struct Listener {
     failed: Option<Wanted>,
     /// The addresses wanted, and when they were read.
     read: Option<(Instant, Vec<SocketAddr>)>,
+    /// New tasks waiting on the tags reader (`Ask::NewTask`): its call number, and the device's reply.
+    filing: Vec<(u64, Sender<Reply>)>,
 }
 
 struct Running {
@@ -161,6 +164,7 @@ impl Listener {
     fn keep_to(&mut self, wanted: Option<&settings::Remote>) {
         let Some(remote) = wanted else {
             (self.running, self.failed, self.read) = (None, None, None);
+            self.filing.clear();
             return;
         };
         let stale = self.read.as_ref().is_none_or(|(at, _)| at.elapsed() >= ADDRESSES_EVERY);
@@ -195,7 +199,12 @@ impl Listener {
     }
 
     fn start(&self, home: &Path, wanted: Wanted) -> io::Result<Running> {
-        let config = Config { addrs: wanted.addrs.clone(), token: token(home)?, epoch: random_hex(8)? };
+        let config = Config {
+            addrs: wanted.addrs.clone(),
+            token: token(home)?,
+            epoch: random_hex(8)?,
+            transcribe: voice::transcriber(),
+        };
         let (calls, received) = channel();
         // The ticker's look for changes is routine: it must not keep the loop at full rate.
         let wake = |routine| if routine { ottospace_mac::wake::nudge() } else { ottospace_mac::wake::post() };
@@ -205,7 +214,18 @@ impl Listener {
 
     fn grants(&self) -> Grants {
         let control = self.running.as_ref().is_some_and(|running| running.wanted.control);
-        Grants { read: true, answer: true, control }
+        Grants { read: true, answer: true, start: true, control }
+    }
+
+    /// A device waits for a new task's line to be read: the loop keeps looking (`Workspace::load`).
+    pub(crate) fn filing(&self) -> bool {
+        !self.filing.is_empty()
+    }
+
+    /// The device waiting on the reader's call `call`, if one is: its new task's line was read.
+    pub(crate) fn filed(&mut self, call: u64) -> Option<Sender<Reply>> {
+        let at = self.filing.iter().position(|(number, _)| *number == call)?;
+        Some(self.filing.remove(at).1)
     }
 }
 
@@ -213,13 +233,21 @@ fn ok(body: Value) -> Reply {
     Reply::Json(200, body)
 }
 
-fn refused(why: Refused) -> Reply {
-    let (status, error) = match why {
-        Refused::NotFound => (404, "not found"),
-        Refused::Stale => (409, "stale: the card is no longer the one asked"),
-        Refused::Invalid => (422, "the answers do not fit the card's questions"),
-    };
+fn said(status: u16, error: &str) -> Reply {
     Reply::Json(status, json!({ "error": error }))
+}
+
+fn refused(why: Refused) -> Reply {
+    match why {
+        Refused::NotFound => said(404, "not found"),
+        Refused::Stale => said(409, "stale: the card is no longer the one asked"),
+        Refused::Invalid => said(422, "the answers do not fit the card's questions"),
+        Refused::Empty => said(400, "no text"),
+        Refused::Terminal => said(409, "its conversation runs in a terminal: type there"),
+        Refused::NoAgent => said(409, "its agent cannot start here: its session is at work elsewhere"),
+        Refused::Full => said(409, "its queue is full"),
+        Refused::Done => said(409, "the task is done: open it on the Mac to go on"),
+    }
 }
 
 impl Workspace {
@@ -231,18 +259,71 @@ impl Workspace {
         let calls: Vec<Call> = self.remote.running.iter().flat_map(|running| running.calls.try_iter()).collect();
         // One the device gave up on is not carried out late (`Call::expired`).
         for call in calls.into_iter().filter(|call| !call.expired()) {
-            let _ = call.reply.send(self.remote_reply(call.ask, window, cx));
+            match call.ask {
+                Ask::NewTask { text, repo } => self.remote_file(text, repo, call.reply),
+                ask => drop(call.reply.send(self.remote_reply(ask, window, cx))),
+            }
         }
+    }
+
+    /// A device's new task: its line (`>repo` first, if it names one) read by the tags reader as
+    /// the new-task box's is; filed when the read comes back (`remote_filed`).
+    fn remote_file(&mut self, text: String, repo: Option<String>, reply: Sender<Reply>) {
+        let refusal = match (&repo, &self.tags) {
+            _ if !self.remote.grants().start => Some(said(403, "starting tasks is off")),
+            _ if text.trim().is_empty() => Some(said(400, "no text")),
+            (Some(name), _) if !self.model.repo_names().any(|(n, _)| n.eq_ignore_ascii_case(name)) => {
+                Some(said(422, "no repository of that name: `GET tasks` lists them under `repos`"))
+            }
+            (_, None) => Some(said(503, "tags cannot be read: the reader did not start")),
+            _ => None,
+        };
+        if let Some(refusal) = refusal {
+            return drop(reply.send(refusal));
+        }
+        let line = match repo {
+            Some(name) => format!(">{} {text}", compose::escape(&name)),
+            None => text,
+        };
+        self.calls += 1;
+        let job = tags::Job { call: self.calls, repo: self.model.draft_repo(&line), line, typing: None, names: true };
+        if let Some(reader) = &self.tags {
+            reader.ask(job);
+            self.remote.filing.push((self.calls, reply));
+        }
+    }
+
+    /// The reader's answer for a device's new task: filed and started, as the box does. Its id
+    /// is the reply; a line with no title files nothing.
+    pub(crate) fn remote_filed(
+        &mut self,
+        reply: Sender<Reply>,
+        line: String,
+        known: compose::Known,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.model.tasks.list.len();
+        self.dispatch(Action::RemoteTask { line, known }, Origin::Remote(self.remote.grants()), window, cx);
+        let _ = reply.send(match self.model.tasks.list.get(before) {
+            Some(task) => ok(json!({ "task": task.id })),
+            None => said(422, "the text has no title"),
+        });
     }
 
     fn remote_reply(&mut self, ask: Ask, window: &Window, cx: &mut Context<Self>) -> Reply {
         let grants = self.remote.grants();
         let model = &self.model;
         match ask {
-            Ask::Machine => {
-                ok(json!({ "grants": { "read": grants.read, "answer": grants.answer, "control": grants.control } }))
+            Ask::Machine => ok(json!({ "grants": {
+                "read": grants.read, "answer": grants.answer, "start": grants.start, "control": grants.control
+            } })),
+            // The names a new task's `repo` takes, as the box's `>` picker lists them.
+            Ask::Tasks => {
+                let mut repos: Vec<&str> = model.repo_names().map(|(name, _)| name).collect();
+                repos.dedup();
+                ok(json!({ "tasks": model.remote_tasks(), "repos": repos }))
             }
-            Ask::Tasks => ok(json!({ "tasks": model.remote_tasks() })),
             Ask::Cards => ok(json!({ "cards": model.remote_cards() })),
             Ask::Conversation(task) => {
                 model.remote_conversation(task).map_or(refused(Refused::NotFound), |c| ok(json!(c)))
@@ -282,6 +363,15 @@ impl Workspace {
                     false => refused(Refused::NotFound),
                 }
             }
+            Ask::Message { task, text } => {
+                if let Err(why) = model.remote_message_check(task, &text) {
+                    return refused(why);
+                }
+                self.dispatch(Action::RemoteMessage { task, text }, Origin::Remote(grants), window, cx);
+                ok(json!({ "sent": true }))
+            }
+            // Answered as the reader's call comes back (`remote_file`).
+            Ask::NewTask { .. } => said(500, "a new task is filed by `remote_file`"),
             Ask::Observe => Reply::Digest(self.remote_digest()),
         }
     }
