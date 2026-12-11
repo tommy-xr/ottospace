@@ -583,7 +583,9 @@ off; WireGuard carries everything, and only the owner's tailnet devices reach th
 - A card's id is its task's: `POST cards/<task>/answer` names the ticket in its body.
 - Rule 8 and §7's "the words go back to the device; nothing is sent by sound": `POST voice` hears
   the clip and sends its words in one request (the device's own send). The words come back in the
-  reply, then are in the conversation as any message is; still never logged.
+  reply, then are in the conversation as any message is; still never logged. `POST say` hears
+  it the same way and lets a small model choose what it does (the secretary, below); one with
+  side effects waits 1.5 s for the device's cancel.
 - A task's composer text on the Mac and its queued messages, which the state gives only as
   counts, are in `GET tasks/<id>/conversation`: one read of one task, its words as its entries are.
 
@@ -613,6 +615,8 @@ says its `text` beside the error, so the device keeps the words.
 | `POST tasks/<id>/message` `{"text":"and run the tests"}` | To its agent, as its composer's ↵ (`answer`). `{"sent":true}` |
 | `POST tasks` `{"text":"fix the login","repo":"app"}` | A new task, as the new-task box's ↵ (`start`; `repo` optional). `{"task":2}` |
 | `POST voice?task=<id>`, `POST voice` | A clip (`Content-Type: audio/wav`), heard on the Mac, then a message to `id`, or a new task. `{"text":"…","task":2,"created":true}` |
+| `POST say?focus=<id>&pane=<kind>&gaze=<id>&cursor=<id>` | A clip, heard on the Mac, then routed by the secretary to one action (below). `{"id":4,"heard":"…","action":"message","target":1,"title":"…","text":"…","commitsIn":1.5}` |
+| `POST say/<id>/cancel` | The said action not carried out, while it waits. `{"id":4,"cancelled":true}`; `409` once carried out |
 
 ```
 GET tasks
@@ -650,6 +654,17 @@ POST voice          (no task: a new one)
 POST voice?task=9   (heard, then refused)
 {"error":"not found","text":"check the logs"}
 
+POST say?focus=1&pane=conversation&gaze=1   (Content-Type: audio/wav)
+{"id":4,"heard":"Take main's code.","action":"answer","target":1,"title":"fix the login",
+ "text":"Take main's code","fallback":null,"commitsIn":1.5,"seq":4,"epoch":"..."}
+POST say?pane=list   ("summarize the login one")
+{"id":null,"heard":"…","action":"reply","target":1,"title":"fix the login",
+ "text":"It found the bug in the form and waits on you: web or CLI?","fallback":null,"commitsIn":0,...}
+POST say/4/cancel   (within 1.5 s)
+{"id":4,"cancelled":true,"seq":4,"epoch":"..."}
+POST say/4/cancel   (after)
+409 {"error":"already carried out","id":4,"result":{"status":200,"body":{"answered":true}}}
+
 GET tasks/1/workspace
 {"task":1,"name":"fix the login","focused":3,"panes":[
   {"shown":2,"tabs":[{"id":2,"kind":"conversation","title":"fix the login","task":1}]},
@@ -686,6 +701,36 @@ GET changes?since=3&wait=20000
   restart). A sent or queued message, a new task and a clip's message move `tasks` and
   `conversation/<task>` on the feed and the socket, as the Mac's own do.
 
+**The secretary** (`POST say`). The device sends a clip and where the person is, each parameter
+optional (empty is none): `focus`, the task of the focused pane (none while the list is focused);
+`pane`, that pane's kind (`list`, `conversation`, `terminal`, `changes`, … a plain word); `gaze`,
+the task of a pane they look at; `cursor`, the task under the list's cursor. The Mac hears the clip
+as `voice` does, reads the tasks, repositories, question cards and the conversations of the `gaze`
+and `focus` tasks, and gives them with the words to the summarizer's model (`summarize.model`,
+haiku by default; `claude -p` with no tools, the words and lists data in its prompt). Its one line
+of JSON is checked against those lists, then is one action:
+
+| `action` | `target` | `text` | Carried out |
+|---|---|---|---|
+| `message` | the task | the message | after 1.5 s, as `POST tasks/<id>/message` (`answer`) |
+| `new` | null | the task's text; `repo` too | after 1.5 s, as `POST tasks` (`start`) |
+| `answer` | the task | the option picked | after 1.5 s, as `POST cards/<task>/answer`, one-question cards only (`answer`) |
+| `open` | the task | null | by the device, now |
+| `next` | the first card's task, or null | null | by the device, now |
+| `back` | null | null | by the device, now |
+| `reply` | the task it is about, or null | words to show ("summarize this") | nothing; the device shows it |
+
+The task: one the words name first, then `gaze`, then `focus`, then a new task. `title` is the
+target's title. A held action (`commitsIn: 1.5`, an `id`) is carried out by its route's own ask,
+with its grants and checks; a device refused a grant is told `403` at once, with `heard`. What it
+answered is in a late cancel's `409` (`result`); a refusal then (the task done, its queue full) is
+seen only there and on the feed. `open`, `next`, `back` and `reply` hold nothing (`id: null`,
+`commitsIn: 0`). When the model fails (no answer in 30 s, no JSON, an id or option not listed),
+`voice`'s rule chooses: a message to `focus` if listed, else a new task of the words; `fallback`
+says why. Held actions are kept in memory, the last 64 settled for a cancel's answer; a restart
+forgets them. Latency: the recogniser about 1.4 s for a short clip, the model 4 to 8 s, most of it
+`claude -p` starting.
+
 **WebSocket** (`GET events`, plain `ws://`). From the Mac, one JSON text message each:
 
 ```
@@ -699,7 +744,7 @@ From the device: `{"op":"input","id":1,"pane":3,"text":"ls\r"}`,
 `{"op":"answer","id":2,"task":1,"ticket":7,"answers":[[0]]}`,
 `{"op":"message","id":3,"task":1,"text":"go on"}` and `{"op":"task","id":4,"text":"fix it","repo":"app"}`,
 each answered by a `reply` with its `id`, as the POSTs are. A device's message is 64 KB at most;
-a clip goes by `POST voice` only.
+a clip goes by `POST voice` or `POST say` only.
 
 **Rates and limits.** The Mac looks for changes every 100 ms, only while a long-poll or a socket
 waits; a `changes` message and each changed terminal's whole screen go out at most once a look,
@@ -711,11 +756,14 @@ answer or input the app has not taken within 4 s is dropped, not carried out lat
 was told `503` and may send it again.
 
 **Testing.** `ottospace-remote`'s tests serve a fake shell over loopback (every route, the socket,
-fragments, clips with a made-up recogniser); the core's test the grants, views and checks; the
+fragments, clips with a made-up recogniser, the secretary with a made-up model: its actions,
+fallback, cancel before and after its commit, grants); the core's test the grants, views and checks; the
 e2e tests `a_remote_device_reads_tasks_and_types_into_a_tasks_terminal` and
 `a_remote_device_messages_a_task_and_starts_one_by_voice` drive the real app (a fake `claude`; a
 clip's words from `OTTOSPACE_VOICE_FIXTURE`). The real recogniser by hand:
 `say -o /tmp/s.wav --file-format=WAVE --data-format=LEI16@16000 "rebase it on main"`, then
 `OTTOSPACE_VOICE_CLIP=/tmp/s.wav cargo test -p ottospace --bin ottospace voice::tests::a_real -- --ignored --nocapture`.
+The real secretary: a private instance with `OTTOSPACE_VOICE_REAL=1` (the recogniser and the
+user's `claude`), its own `OTTOSPACE_HOME` and port, then `POST say` a recorded clip.
 `ottospace-remote-client <url>` reads every route and listens on the socket
 (`cargo run -p ottospace-remote --bin ottospace-remote-client -- <url> [get|answer|input|message|task|voice|events]`).

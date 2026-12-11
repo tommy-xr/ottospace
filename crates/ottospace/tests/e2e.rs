@@ -3346,6 +3346,78 @@ fn a_remote_device_messages_a_task_and_starts_one_by_voice() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A remote device says what to do (`POST say`): the secretary (a stand-in program) picks a
+/// message, held 1.5 s then sent as the message route sends it; a new task cancelled in its
+/// window is never filed; an answer it cannot use falls back to `voice`'s rule.
+#[test]
+#[ignore = "opens a window; run with `cargo e2e`"]
+fn a_remote_device_says_what_to_do_and_the_secretary_routes_it() {
+    use ottospace_remote::{client::Client, wav};
+    let fixtures = [("turn1.jsonl", said("On it.")), ("turn2.jsonl", said("Noted.")), ("turn3.jsonl", said("Ok."))];
+    let (root, record, mut env) = native_setup("remote-say", &fixtures, &[]);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let settings_file = root.join("home/settings.json");
+    let mut settings: Value = serde_json::from_str(&std::fs::read_to_string(&settings_file).unwrap()).unwrap();
+    (settings["features"], settings["remote"]) = (json!({"remote": true}), json!({"port": port}));
+    std::fs::write(&settings_file, settings.to_string()).unwrap();
+    let words = root.join("words.txt");
+    std::fs::write(&words, "tell it to run the tests\n").unwrap();
+    // The stand-in secretary answers what the test last wrote, and keeps what it was given.
+    let (next, given, secretary) = (root.join("next.json"), root.join("given.txt"), root.join("secretary"));
+    let script = format!("#!/bin/sh\ncat > '{}'\ncat '{}'\n", given.display(), next.display());
+    std::fs::write(&secretary, script).unwrap();
+    std::fs::set_permissions(&secretary, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    env.push(("OTTOSPACE_VOICE_FIXTURE".into(), words.to_str().unwrap().into()));
+    env.push(("OTTOSPACE_SECRETARY".into(), secretary.to_str().unwrap().into()));
+    let otto = launch_env("remote-say", &env);
+    let token_file = root.join("home/remote/token");
+    let token = otto.wait_for("the token", |_| std::fs::read_to_string(&token_file).ok());
+    let device = Client::new(&format!("http://127.0.0.1:{port}/v1/{}/", token.trim())).unwrap();
+    let stdin = || std::fs::read_to_string(record.join("stdin")).unwrap_or_default();
+    let clip = wav::file(&vec![300; 16_000]);
+    let say = |query: &str, answer: Value| {
+        std::fs::write(&next, answer.to_string()).unwrap();
+        device.post_bytes(&format!("say{query}"), "audio/wav", &clip).unwrap()
+    };
+    let (_, filed) = device.post("tasks", &json!({"text": "fix the login", "repo": "app"})).unwrap();
+    let task = filed["task"].as_u64().unwrap();
+    otto.wait_for("the first turn", |_| stdin().contains("fix the login").then_some(()));
+
+    // A message: at once the decision, then sent once its window ends; too late to cancel.
+    let (status, decided) = say("?pane=list", json!({"action": "message", "task": task, "text": "Run the tests"}));
+    assert_eq!(status, 200, "{decided}");
+    assert_eq!(
+        (&decided["heard"], &decided["action"], &decided["target"], &decided["title"], &decided["commitsIn"]),
+        (&json!("tell it to run the tests"), &json!("message"), &json!(task), &json!("fix the login"), &json!(1.5))
+    );
+    let given_now = std::fs::read_to_string(&given).unwrap();
+    assert!(given_now.starts_with("<words>tell it to run the tests</words>") && given_now.contains("fix the login"));
+    otto.wait_for("the said message sent", |_| stdin().contains("Run the tests").then_some(()));
+    let (status, late) = device.post(&format!("say/{}/cancel", decided["id"]), &json!({})).unwrap();
+    assert_eq!((status, &late["result"]["body"]["sent"]), (409, &json!(true)), "{late}");
+
+    // A new task, cancelled in its window: not filed.
+    let count = || device.get("tasks").unwrap().1["tasks"].as_array().unwrap().len();
+    let before = count();
+    let (_, decided) = say("", json!({"action": "new", "text": "add dark mode", "repo": "app"}));
+    assert_eq!((&decided["action"], &decided["repo"]), (&json!("new"), &json!("app")), "{decided}");
+    let (status, _) = device.post(&format!("say/{}/cancel", decided["id"]), &json!({})).unwrap();
+    assert_eq!(status, 200);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(count(), before, "a cancelled new task is never filed");
+
+    // An answer it cannot use (a made-up task): `voice`'s rule, the focused task.
+    let (_, decided) = say(&format!("?focus={task}&pane=conversation"), json!({"action": "open", "task": 999}));
+    assert_eq!(
+        (&decided["action"], &decided["target"], &decided["text"]),
+        (&json!("message"), &json!(task), &json!("tell it to run the tests"))
+    );
+    assert!(decided["fallback"].as_str().is_some_and(|why| why.contains("999")), "{decided}");
+    otto.wait_for("the fallback's message sent", |_| stdin().contains("tell it to run the tests").then_some(()));
+    drop(otto);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A done task's row offers Clear alone: the user's click takes it off the list and Undo puts it
 /// back; a client's is refused. Each heading's fold mark, name and count share one middle.
 #[test]

@@ -384,7 +384,11 @@ Design note: `docs/ai/attention/plan.md`.
 - `OTTOSPACE_VOICE_FIXTURE=<file>` (read only under `OTTOSPACE_E2E`) is what every clip a remote
   device sends (`POST voice`) says: the file's text. With none, a clip fails with "no recogniser in
   a test run": never Apple's recogniser — unless `OTTOSPACE_VOICE_REAL=1` asks for it (a private instance
-  a person talks to from a headset).
+  a person talks to from a headset), which also asks for the user's `claude` as the secretary.
+- `OTTOSPACE_SECRETARY=<program>` (read only under `OTTOSPACE_E2E`) stands for the secretary that
+  routes a device's clip (`POST say`): given `<words>…</words>` and `<context>{json}</context>` on its
+  stdin, it prints one line of JSON (`{"action": …}`). A test run that names none falls back to
+  `voice`'s rule: never the user's `claude`.
 - `OTTOSPACE_TRANSLATE=<program>` (read only under `OTTOSPACE_E2E`) stands for dictation's translator:
   given `<words>…</words>`, the folder and the shell on its stdin, it prints one JSON line
   (`{"command","why","risk"}`). A test run that names none translates nothing: never the user's
