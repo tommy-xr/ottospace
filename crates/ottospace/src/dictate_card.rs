@@ -185,7 +185,14 @@ pub(crate) fn in_folder(
     name: &str,
     folder: &std::path::Path,
 ) -> Result<Command, String> {
-    let (script, args, path) = crate::talk::shell_run(argv.program, &argv.args, None)?;
+    // `OTTOSPACE_VOICE_REAL`: the user's own `claude`, never a test run's stand-in (`talk::shell_run`'s).
+    let (script, args, path) = match std::env::var_os("OTTOSPACE_VOICE_REAL") {
+        Some(_) => {
+            let (script, args) = ottospace_core::agents::shell_run(argv.program, &argv.args, None);
+            (script, args, None)
+        }
+        None => crate::talk::shell_run(argv.program, &argv.args, None)?,
+    };
     let mut command = Command::new(crate::terminal::login_shell());
     command.args(["-lic", script, name]).args(&args).envs(path).current_dir(folder);
     Ok(command)
