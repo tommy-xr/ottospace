@@ -19,7 +19,7 @@ use ottospace_core::{Action, Origin};
 use ottospace_remote::server::{Ask, Call, ROUTE_TIMEOUT, Reply};
 use serde_json::json;
 
-use crate::dictate_card::{answer, no_tools_command};
+use crate::dictate_card::{answer, answer_within, no_tools_command};
 use crate::{Workspace, config};
 
 /// A router runs: another `say` is refused at once, never queued.
@@ -50,14 +50,17 @@ fn route(input: &str, spares: &Mutex<Spares>, gives_up: Instant) -> Result<Strin
         let (script, args) = ottospace_core::agents::shell_run(argv.program, &argv.args, None);
         Ok((args.clone(), no_tools_command(script, args, None, "ottospace-say")?))
     };
+    // Within what the device has left after the spare's try.
     let cold = || {
-        if Instant::now() >= gives_up {
+        let left = gives_up.saturating_duration_since(Instant::now());
+        if left.is_zero() {
             return Err("the device stopped waiting".into());
         }
-        answer(run(ottospace_agents::say::claude(model))?.1, input)
+        answer_within(run(ottospace_agents::say::claude(model))?.1, input, left)
     };
     let start = || run(ottospace_agents::say::spare(model)).ok();
-    spares.lock().unwrap_or_else(|e| e.into_inner()).ask(start, input, cold)
+    let left = gives_up.saturating_duration_since(Instant::now());
+    spares.lock().unwrap_or_else(|e| e.into_inner()).ask(start, input, left, cold)
 }
 
 /// `reply` with the words beside it, so the device keeps them: added before the gate, never after.
@@ -75,8 +78,10 @@ impl Workspace {
         if !grants.answer && !grants.start {
             return self.remote.answer(&call.reply, Reply::Json(403, json!({ "error": "this device may not say" })));
         }
-        // Only a running listener's calls come: its spare goes with it.
-        let Some(spares) = self.remote.running.as_ref().map(|running| running.spares.clone()) else { return };
+        // The listener's spare goes with it.
+        let Some(spares) = self.remote.running.as_ref().map(|running| running.spares.clone()) else {
+            return self.remote.answer(&call.reply, Reply::Json(503, json!({ "error": "the listener stopped" })));
+        };
         if ROUTING.compare_exchange(false, true, SeqCst, SeqCst).is_err() {
             let busy = json!({ "error": "the router is busy with another say: send it again" });
             // A clip's words are kept: heard once, said again without it.

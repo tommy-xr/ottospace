@@ -34,12 +34,14 @@ impl Spares {
     }
 
     /// `input` answered by the spare, if it runs and `start` would start it the same way now (its
-    /// `key`, the arguments), within the deadline and what is left of its warmup; else, or if it
-    /// fails, by `cold`. Then the next spare is started from `start`: `(key, command)`, `None` for none.
+    /// `key`, the arguments), within the deadline and what is left of its warmup, `left` at most
+    /// (what its caller still waits); else, or if it fails, by `cold`. Then the next spare is
+    /// started from `start`: `(key, command)`, `None` for none.
     pub fn ask(
         &mut self,
         start: impl FnOnce() -> Option<(Vec<String>, Command)>,
         input: &str,
+        left: Duration,
         cold: impl FnOnce() -> Result<String, String>,
     ) -> Result<String, String> {
         let next = start();
@@ -47,7 +49,7 @@ impl Spares {
         // One started under other settings, or ended, is dropped: killed.
         let warm = match self.spare.take() {
             Some(spare) if same(&spare) && spare.running() => {
-                let deadline = self.deadline + self.warmup.saturating_sub(spare.born.elapsed());
+                let deadline = (self.deadline + self.warmup.saturating_sub(spare.born.elapsed())).min(left);
                 Some(spare.ask(input, deadline))
             }
             _ => None,
@@ -156,6 +158,9 @@ mod tests {
     use std::cell::Cell;
     use std::path::{Path, PathBuf};
 
+    /// Longer than any test waits: no caller's limit.
+    const LONG: Duration = Duration::from_secs(60);
+
     /// Answers its prompt with its own pid, after an opening line, as `claude` answers.
     const ANSWERS: &str = r#"echo $$ >> "$0"; IFS= read -r line
 printf '{"type":"system","subtype":"init"}\n{"type":"result","is_error":false,"result":"%s"}\n' $$"#;
@@ -208,13 +213,13 @@ printf '{"type":"system","subtype":"init"}\n{"type":"result","is_error":false,"r
             Ok("cold".to_string())
         };
         let start = || Some((vec!["a".to_string()], sh(ANSWERS, &log)));
-        assert_eq!(spares.ask(start, "hi", cold), Ok("cold".into()), "none yet: the first is cold");
+        assert_eq!(spares.ask(start, "hi", LONG, cold), Ok("cold".into()), "none yet: the first is cold");
         let first = started(&log, 1)[0].clone();
-        assert_eq!(spares.ask(start, "hi", cold), Ok(first.clone()), "the spare answers");
+        assert_eq!(spares.ask(start, "hi", LONG, cold), Ok(first.clone()), "the spare answers");
         assert!(gone(&first), "used once");
         let second = started(&log, 2)[1].clone();
         assert_ne!(first, second);
-        assert_eq!(spares.ask(start, "hi", cold), Ok(second), "the next one answers the next");
+        assert_eq!(spares.ask(start, "hi", LONG, cold), Ok(second), "the next one answers the next");
         assert_eq!(colds.get(), 1);
         drop(spares);
         let _ = std::fs::remove_file(log);
@@ -229,17 +234,17 @@ printf '{"type":"system","subtype":"init"}\n{"type":"result","is_error":false,"r
             let command = sh(script, &log);
             move || Some((vec![key.to_string()], command))
         };
-        assert_eq!(spares.ask(with("haiku", ANSWERS), "hi", cold), Ok("cold".into()));
+        assert_eq!(spares.ask(with("haiku", ANSWERS), "hi", LONG, cold), Ok("cold".into()));
         let haiku = started(&log, 1)[0].clone();
         // The model changed: the spare is killed, unused, and one of the new model started.
-        assert_eq!(spares.ask(with("sonnet", "echo $$ >> \"$0\"; exit 0"), "hi", cold), Ok("cold".into()));
+        assert_eq!(spares.ask(with("sonnet", "echo $$ >> \"$0\"; exit 0"), "hi", LONG, cold), Ok("cold".into()));
         assert!(gone(&haiku));
         started(&log, 2);
         thread::sleep(Duration::from_millis(300));
         let failing = r#"echo $$ >> "$0"; read -r line; echo '{"type":"result","is_error":true,"result":"x"}'"#;
-        assert_eq!(spares.ask(with("sonnet", failing), "hi", cold), Ok("cold".into()), "it had ended");
+        assert_eq!(spares.ask(with("sonnet", failing), "hi", LONG, cold), Ok("cold".into()), "it had ended");
         started(&log, 3);
-        assert_eq!(spares.ask(with("sonnet", ANSWERS), "hi", cold), Ok("cold".into()), "it said it failed");
+        assert_eq!(spares.ask(with("sonnet", ANSWERS), "hi", LONG, cold), Ok("cold".into()), "it said it failed");
         assert!(spares.spare.is_none(), "after a failure, none started in its place");
         drop(spares);
         let _ = std::fs::remove_file(log);
@@ -250,13 +255,26 @@ printf '{"type":"system","subtype":"init"}\n{"type":"result","is_error":false,"r
         let log = log("wedged");
         let mut spares = Spares::new(Duration::from_millis(300), Duration::ZERO);
         let wedged = || Some((vec![], sh("echo $$ >> \"$0\"; sleep 100", &log)));
-        spares.ask(wedged, "hi", || Ok("cold".into())).unwrap();
+        spares.ask(wedged, "hi", LONG, || Ok("cold".into())).unwrap();
         let pid = started(&log, 1)[0].clone();
         let at = Instant::now();
-        assert_eq!(spares.ask(wedged, "hi", || Ok("cold".into())), Ok("cold".into()));
+        assert_eq!(spares.ask(wedged, "hi", LONG, || Ok("cold".into())), Ok("cold".into()));
         assert!(at.elapsed() < Duration::from_secs(2), "its deadline, then the cold call");
         assert!(gone(&pid));
         assert!(spares.spare.is_none(), "after a failure, none started in its place");
+        let _ = std::fs::remove_file(log);
+    }
+
+    #[test]
+    fn a_spare_waits_no_longer_than_its_caller() {
+        let log = log("left");
+        let mut spares = Spares::new(Duration::from_secs(10), Duration::ZERO);
+        let wedged = || Some((vec![], sh("echo $$ >> \"$0\"; sleep 100", &log)));
+        spares.ask(wedged, "hi", LONG, || Ok("cold".into())).unwrap();
+        started(&log, 1);
+        let at = Instant::now();
+        assert_eq!(spares.ask(wedged, "hi", Duration::from_millis(300), || Ok("cold".into())), Ok("cold".into()));
+        assert!(at.elapsed() < Duration::from_secs(2), "the caller's limit, not the deadline");
         let _ = std::fs::remove_file(log);
     }
 
@@ -267,9 +285,9 @@ printf '{"type":"system","subtype":"init"}\n{"type":"result","is_error":false,"r
         // Starts slowly, as the CLI does; asked at once, past the deadline but within its warmup.
         let slow = format!("sleep 0.5; {ANSWERS}");
         let start = || Some((vec![], sh(&slow, &log)));
-        spares.ask(start, "hi", || Ok("cold".into())).unwrap();
+        spares.ask(start, "hi", LONG, || Ok("cold".into())).unwrap();
         let pid = started(&log, 1)[0].clone();
-        assert_eq!(spares.ask(start, "hi", || Ok("cold".into())), Ok(pid));
+        assert_eq!(spares.ask(start, "hi", LONG, || Ok("cold".into())), Ok(pid));
         drop(spares);
         let _ = std::fs::remove_file(log);
     }
@@ -280,7 +298,7 @@ printf '{"type":"system","subtype":"init"}\n{"type":"result","is_error":false,"r
         let mut spares = Spares::new(Duration::from_secs(5), Duration::ZERO);
         // It and a process it started, as the CLI's own children would be.
         let script = "echo $$ >> \"$0\"; sleep 100 & echo $! >> \"$0\"; wait";
-        spares.ask(|| Some((vec![], sh(script, &log))), "hi", || Ok("cold".into())).unwrap();
+        spares.ask(|| Some((vec![], sh(script, &log))), "hi", LONG, || Ok("cold".into())).unwrap();
         let pids = started(&log, 2);
         drop(spares);
         assert!(pids.iter().all(|pid| gone(pid)), "{pids:?}");
@@ -294,10 +312,10 @@ printf '{"type":"system","subtype":"init"}\n{"type":"result","is_error":false,"r
         // It exits, a process it started living on in its group.
         let script = "echo $$ >> \"$0\"; sleep 100 & echo $! >> \"$0\"; exit 0";
         let start = || Some((vec![], sh(script, &log)));
-        spares.ask(start, "hi", || Ok("cold".into())).unwrap();
+        spares.ask(start, "hi", LONG, || Ok("cold".into())).unwrap();
         let pids = started(&log, 2);
         thread::sleep(Duration::from_millis(300));
-        assert_eq!(spares.ask(start, "hi", || Ok("cold".into())), Ok("cold".into()), "not asked");
+        assert_eq!(spares.ask(start, "hi", LONG, || Ok("cold".into())), Ok("cold".into()), "not asked");
         assert!(pids.iter().all(|pid| gone(pid)), "{pids:?}");
         let pids = started(&log, 4);
         drop(spares);
