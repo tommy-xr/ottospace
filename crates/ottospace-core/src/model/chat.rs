@@ -1409,13 +1409,12 @@ impl Model {
         !self.runner_of(subject).is_some_and(|runner| runner.spec().structured.mid_turn)
     }
 
-    /// `subject`'s whole queue now, one message, as `send_now` sends a draft: from the front,
-    /// as many as fit `MAX_IMAGES` images ("a" and "b" go as "a\n\nb"); the rest stay queued.
-    /// An agent's message goes alone: its words are never joined to the user's.
-    /// `device`: asked by a device without `control`; what is queued again stays marked its own.
-    pub(super) fn queue_send_all(&mut self, subject: &Subject, device: bool, effects: &mut Vec<Effect>) {
+    /// How many of `subject`'s queued messages its Send now takes: from the front, while their
+    /// images fit one message (`MAX_IMAGES`); an agent's goes alone, its words never joined to
+    /// the user's. 0 while it is not offered (`queue_sends`).
+    pub fn queue_send_count(&self, subject: &Subject) -> usize {
         if !self.queue_sends(subject) {
-            return;
+            return 0;
         }
         let (mut taken, mut pictures) = (0, 0);
         for queued in self.queue_of(subject) {
@@ -1428,6 +1427,14 @@ impl Model {
                 break;
             }
         }
+        taken
+    }
+
+    /// `subject`'s whole queue now, one message, as `send_now` sends a draft: from the front,
+    /// as many as fit `MAX_IMAGES` images ("a" and "b" go as "a\n\nb"); the rest stay queued.
+    /// `device`: asked by a device without `control`; what is queued again stays marked its own.
+    pub(super) fn queue_send_all(&mut self, subject: &Subject, device: bool, effects: &mut Vec<Effect>) {
+        let taken = self.queue_send_count(subject);
         let Some(queue) = self.queue_mut(subject).filter(|_| taken > 0) else { return };
         let sent: Vec<Queued> = queue.drain(..taken).collect();
         let text = sent.iter().map(|queued| queued.text.as_str()).collect::<Vec<_>>().join("\n\n");
