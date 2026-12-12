@@ -2,7 +2,9 @@
 //! (`Model::remote_say_input`), the router (`claude -p` with no tools, the summarizer's model,
 //! `ottospace_agents::say`) answers off the main thread, and the core checks its decision
 //! (`remote_say_decide`). The transport then carries it out as the device's own request. In a test
-//! run, the stand-in `OTTOSPACE_SAY` names answers, or none. Neither words nor answer are logged.
+//! run, the stand-in `OTTOSPACE_SAY` names answers, or none — unless `OTTOSPACE_VOICE_REAL` asks
+//! for the real one (a private instance a person talks to from a headset). Neither words nor
+//! answer are logged.
 
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::Instant;
@@ -14,7 +16,7 @@ use ottospace_remote::server::{Ask, Call, ROUTE_TIMEOUT, Reply};
 use serde_json::json;
 
 use crate::Workspace;
-use crate::dictate_card::{answer, no_tools_answer};
+use crate::dictate_card::{answer, no_tools_command};
 use ottospace_core::agents::OneShot;
 
 /// A router runs: another `say` is refused at once, never queued.
@@ -32,13 +34,15 @@ impl Drop for Routing {
 /// The router's raw answer to `input`, from the secretary `by`. Waits: off the main thread.
 fn route(input: &str, by: Result<OneShot, String>) -> Result<String, String> {
     let by = by?;
-    if std::env::var_os("OTTOSPACE_E2E").is_some() {
+    if std::env::var_os("OTTOSPACE_E2E").is_some() && std::env::var_os("OTTOSPACE_VOICE_REAL").is_none() {
         let stand_in = std::env::var("OTTOSPACE_SAY").map_err(|_| "no router in a test run")?;
         return answer(crate::task_names::stand_in_for(stand_in, &by), input);
     }
     let argv = ottospace_agents::translate::no_tools(&by.model, ottospace_agents::say::SYSTEM)
         .ok_or("the secretary's model is no model")?;
-    no_tools_answer(argv, input, "ottospace-say")
+    // The user's own `claude`, never a test run's stand-in (`talk::shell_run`'s).
+    let (script, args) = ottospace_core::agents::shell_run(argv.program, &argv.args, None);
+    answer(no_tools_command(script, args, None, "ottospace-say")?, input)
 }
 
 /// `reply` with the words beside it, so the device keeps them: added before the gate, never after.
