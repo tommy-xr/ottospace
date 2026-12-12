@@ -606,6 +606,16 @@ custom headers.
   not the socket (a router may take 30 s). Tested by the core's `remote_say` tests, the loopback
   test `said_words_are_routed_then_sent_filed_or_kept`, and the e2e test
   `a_remote_device_says_words_and_the_router_files_or_sends_them` (`OTTOSPACE_SAY` a stand-in).
+- **The router's spare.** A cold `claude -p` spends most of its time starting. So from the first
+  `say` on, a spare is kept started (`ottospace_agents::spare`): the same `claude -p`, stream-json
+  in and out (a text-mode one gives up after 3 s with nothing on stdin), waiting for its one
+  prompt. A `say` takes it, then starts the next once answered; one prompt per process, so nothing
+  carries over. Measured (`propose`, JSON words, six each): the model step 1.2 to 2.5 s with a
+  spare, against 3.9 to 5.5 s cold. A spare is not used if `summarize.model` changed or it ended;
+  one that has not answered in 10 s (plus what is left of its first 5 s) is killed and a cold call
+  answers while the device still waits (40 s). After a spare fails, the next request is cold (none is
+  started in its place). It is killed with the listener, its process group too; if ottospace
+  dies first, its stdin closes and it exits. Tests use a fake program (`spare`'s), never `claude`.
 
 **Deferred**: Noise (§3), pairing and per-device keys (§2), the Keystore, trusted networks and
 `IP_BOUND_IF` (§1), the Devices tool and its status-bar line (§8), streamed speech and its
@@ -681,7 +691,7 @@ says its `text` beside the error, so the device keeps the words.
 | `POST cards/<task>/answer` `{"ticket":7,"run":2,"answers":[[0],[1,2]]}` | Each question's picked options. `{"answered":true}` |
 | `POST terminals/<pane>/input` `{"text":"ls\r"}` | Typed into the terminal (`control`). `{"typed":true}` |
 | `POST tasks/<id>/message` `{"text":"and run the tests"}` | To its agent, as its composer's ↵ (`answer`). `{"sent":true}` |
-| `POST tasks/<id>/queue/send` | Its queued messages now, as its Send now (`answer`). `{"sent":true}`; `409` nothing to send |
+| `POST tasks/<id>/queue/send` | Its queued messages now, as its Send now (`answer`). `{"sent":true,"count":2,"stopped":false}`: `count` went as one; `stopped`, the turn stopped for them. `409` nothing to send |
 | `POST tasks/<id>/stop` | Its running turn stopped, as Esc (`answer`). `{"stopped":true}`; `409` no turn runs |
 | `POST tasks/<id>/snooze` `{"minutes":30}` | Off the inbox until then (`answer`; 1 to 10,080). `{"snoozed":true,"until":…}` |
 | `POST tasks` `{"text":"fix the login","repo":"app"}` | A new task, as the new-task box's ↵ (`start`; `repo` optional). `{"task":2}` |
@@ -691,7 +701,7 @@ says its `text` beside the error, so the device keeps the words.
 ```
 GET tasks
 {"tasks":[{"id":1,"title":"fix the login","group":"needs_you","state":"needs_you","priority":3,
-  "project":null,"repo":null,"agent":null,"runner":"claude","doing":"Bash","card":7,"needs":false}],
+  "project":null,"repo":null,"agent":null,"runner":"claude","doing":"Bash","card":7,"queued":0,"needs":false}],
  "repos":["app","web"],"seq":4,"epoch":"cbc020ff5f5a90d7"}
 
 GET cards
@@ -856,7 +866,8 @@ GET changes?since=3&wait=20000
 
 From the device: `{"op":"input","id":1,"pane":3,"text":"ls\r"}`,
 `{"op":"answer","id":2,"task":1,"ticket":7,"run":2,"answers":[[0]]}`,
-`{"op":"message","id":3,"task":1,"text":"go on"}` and `{"op":"task","id":4,"text":"fix it","repo":"app"}`,
+`{"op":"message","id":3,"task":1,"text":"go on"}`, `{"op":"send","id":5,"task":1}` (its queue's Send now) and
+`{"op":"task","id":4,"text":"fix it","repo":"app"}`,
 each answered by a `reply` with its `id`, as the POSTs are. A device's message is 64 KB at most;
 a clip goes by `POST voice` only. Opened with `since` and `epoch` (a snapshot's), its first
 `changes` comes at once with the topics changed since; another epoch or a `since` ahead is a

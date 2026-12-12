@@ -23,7 +23,12 @@ const ANSWER_MAX: u64 = 16 * 1024;
 /// Runs `command` with `input` on its stdin, its answer back within `TIMEOUT`, one deadline for
 /// all of it. In a process group of its own: past the deadline the group goes, the shell, the
 /// CLI and anything they started.
-pub(crate) fn answer(mut command: Command, input: &str) -> Result<String, String> {
+pub(crate) fn answer(command: Command, input: &str) -> Result<String, String> {
+    answer_within(command, input, TIMEOUT)
+}
+
+/// `answer`, its deadline `wait`: also the say router's cold call, within what the device has left.
+pub(crate) fn answer_within(mut command: Command, input: &str, wait: Duration) -> Result<String, String> {
     use std::os::unix::process::CommandExt;
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
     let mut child = command.spawn().map_err(|why| format!("the agent CLI did not start: {why}"))?;
@@ -43,7 +48,7 @@ pub(crate) fn answer(mut command: Command, input: &str) -> Result<String, String
         // SAFETY: a signal to the group this child leads.
         unsafe { libc::kill(-group, libc::SIGKILL) };
     };
-    let out = match read.recv_timeout(TIMEOUT) {
+    let out = match read.recv_timeout(wait) {
         Ok(out) => out,
         Err(_) => {
             gone();
@@ -55,7 +60,7 @@ pub(crate) fn answer(mut command: Command, input: &str) -> Result<String, String
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(out),
             Ok(Some(_)) => return Err("the agent CLI failed".into()),
-            Ok(None) if started.elapsed() > TIMEOUT => {
+            Ok(None) if started.elapsed() > wait => {
                 gone();
                 let _ = child.wait();
                 return Err("the agent CLI took too long".into());
@@ -84,6 +89,17 @@ fn translate(words: &str, folder: &str, shell: &str) -> Result<String, String> {
 /// Also the summarizer's (`task_names`).
 pub(crate) fn no_tools_answer(argv: ottospace_agents::Argv, input: &str, name: &str) -> Result<String, String> {
     let (script, args, path) = crate::talk::shell_run(argv.program, &argv.args, None)?;
+    answer(no_tools_command(script, args, path, name)?, input)
+}
+
+/// What `no_tools_answer` runs, its login shell's script and arguments made: also the router's
+/// (`remote::say`).
+pub(crate) fn no_tools_command(
+    script: &str,
+    args: Vec<String>,
+    path: Option<(&str, String)>,
+    name: &str,
+) -> Result<Command, String> {
     // As an agent runs: the user's login shell finds `claude`; the arguments are positional. From
     // an empty folder of its own (`name`), never a pane's: no repository's `.claude` (its hooks) or
     // `CLAUDE.md` loads.
@@ -91,7 +107,7 @@ pub(crate) fn no_tools_answer(argv: ottospace_agents::Argv, input: &str, name: &
     std::fs::create_dir_all(&empty).map_err(|why| format!("{name}'s folder: {why}"))?;
     let mut command = Command::new(crate::terminal::login_shell());
     command.args(["-lic", script, name]).args(&args).envs(path).current_dir(empty);
-    answer(command, input)
+    Ok(command)
 }
 
 /// The badge's colour and word.
