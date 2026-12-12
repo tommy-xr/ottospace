@@ -116,6 +116,8 @@ pub struct TaskRow {
     pub doing: Option<String>,
     /// The ticket of the question card it waits on, if one.
     pub card: Option<u64>,
+    /// How many messages wait in its queue (`POST tasks/<id>/queue/send` sends them).
+    pub queued: usize,
     /// A needs line shows: `GET tasks/<id>/brief` gives its words.
     pub needs: bool,
 }
@@ -358,6 +360,7 @@ impl Model {
             runner: self.runner_of(&Subject::Task(task.id)).map(|runner| runner.name().to_string()),
             doing: self.remote_doing(task.id),
             card: self.remote_card(task.id),
+            queued: task.queued.len(),
             needs: self.needs_line(task.id).is_some(),
         };
         self.task_inbox().into_iter().map(row).collect()
@@ -1068,15 +1071,20 @@ mod tests {
         turn(&mut m, Event::TurnFinished { outcome: crate::transcript::Outcome::Completed });
         assert_eq!(m.remote_stop_check(1), Err(Refused::Idle));
         assert_eq!(m.remote_send_now_check(1, ALL), Err(Refused::Unqueued));
+        assert_eq!(m.queue_send_count(&subject), 0);
         assert_eq!(m.update(stop.clone().sent_by(device)), vec![]);
         assert_eq!(m.update(send.clone().sent_by(device)), vec![]);
         assert_eq!(m.remote_stop_check(9), Err(Refused::NotFound));
         // A turn runs, a message queued: send now puts it into the turn, or stops the turn for it.
         turn(&mut m, Event::TurnStarted);
         m.update(message(1, "later").sent_by(device));
+        m.update(message(1, "then push").sent_by(device));
         assert_eq!(m.remote_send_now_check(1, ALL), Ok(()));
+        // What a device reads: two queued, both to go as one.
+        let queued = |m: &Model| m.remote_tasks().iter().find(|row| row.id == 1).map(|row| row.queued);
+        assert_eq!((queued(&m), m.queue_send_count(&subject)), (Some(2), 2));
         let effects = m.update(send.sent_by(device));
-        let sent = Effect::AgentSend { task: subject.clone(), text: "later".into() };
+        let sent = Effect::AgentSend { task: subject.clone(), text: "later\n\nthen push".into() };
         let stopped = Effect::AgentInterrupt { task: subject.clone() };
         assert!(effects == vec![sent] || effects == vec![stopped.clone()], "{effects:?}");
         // Stop: the turn interrupted, its queue held.
