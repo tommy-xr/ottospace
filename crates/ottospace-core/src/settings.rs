@@ -149,7 +149,7 @@ pub struct Settings {
     #[serde(default)]
     pub summarize: Option<Summarize>,
     /// Remote devices' dev transport (`remote` flag): `{"port": 7878, "interfaces": ["en0"],
-    /// "control": false}`. It listens on loopback and those interfaces only.
+    /// "control": false, "profile": {…}}`. It listens on loopback and those interfaces only.
     #[serde(default)]
     pub remote: Option<Remote>,
     /// The agent mode level a new app pane starts at in a task's workspace: `act` (default),
@@ -778,6 +778,11 @@ pub struct Remote {
     /// network who has the token. Default: false.
     #[serde(default)]
     pub control: Option<bool>,
+    /// How the device reads (`presentation::Profile`): `{"kind": "headset", "sees_mac": false,
+    /// "renders": ["markdown"]}`. Set, a task's agent is told when the reader changes between the
+    /// Mac and the device. None: it is told nothing.
+    #[serde(default)]
+    pub profile: Option<crate::presentation::Profile>,
 }
 
 impl Remote {
@@ -1167,6 +1172,18 @@ mod tests {
         assert_eq!((settings.tasks_view, wrong.len()), (Some(crate::model::TasksView::Project), 1));
         let (settings, wrong) = Settings::read("{\"sessions_range\": \"week\"}");
         assert_eq!((settings.sessions_range, wrong.len()), (Some(crate::sessions::Range::Week), 0));
+    }
+
+    #[test]
+    fn a_devices_profile_is_read_beside_control_and_said_wrong_by_its_key() {
+        let text = r#"{"remote": {"control": true, "profile": {"kind": "headset", "sees_mac": false, "renders": ["markdown"]}}}"#;
+        let (settings, wrong) = Settings::read(text);
+        let profile = settings.remote.and_then(|remote| remote.profile).expect("read");
+        assert_eq!((profile.kind, profile.renders.len(), wrong.len()), (crate::presentation::DeviceKind::Headset, 1, 0));
+        let text = r#"{"remote": {"profile": {"kind": "headset", "sees_mac": false, "renders": ["Be Brief"]}}}"#;
+        let (settings, wrong) = Settings::read(text);
+        assert_eq!(settings.remote, None);
+        assert!(wrong.len() == 1 && wrong[0].starts_with("remote: renders: \"Be Brief\" is not a fence word"), "{wrong:?}");
     }
 
     #[test]

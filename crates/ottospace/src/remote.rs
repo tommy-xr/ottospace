@@ -676,7 +676,7 @@ mod tests {
     fn loopback_always_and_only_the_named_interfaces() {
         let none = settings::Remote::default();
         assert_eq!(addresses(&none), vec![SocketAddr::from(([127, 0, 0, 1], settings::Remote::DEFAULT_PORT))]);
-        let lo = settings::Remote { port: Some(9), interfaces: vec!["lo0".into(), "nope0".into()], control: None };
+        let lo = settings::Remote { port: Some(9), interfaces: vec!["lo0".into(), "nope0".into()], ..Default::default() };
         assert_eq!(addresses(&lo), vec![SocketAddr::from(([127, 0, 0, 1], 9))], "loopback once");
     }
 }

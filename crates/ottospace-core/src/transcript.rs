@@ -483,9 +483,12 @@ pub struct End {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Entry {
     /// `images`: the pictures it carried, files in ottospace's images folder, drawn under it.
+    /// `seen`: the line ottospace wrote first in it, said who reads (`presentation::line`): drawn
+    /// as a mark on it, never as text.
     User {
         text: Text,
         images: Vec<Pasted>,
+        seen: Option<crate::presentation::Seen>,
     },
     /// `streaming`: deltas still arrive; the whole block replaces them.
     Assistant {
@@ -1016,12 +1019,13 @@ impl Transcript {
 
     /// The user's message, sent at `at`: a turn runs from now.
     pub fn send(&mut self, text: &str, at: u64) {
-        self.send_with(text, Vec::new(), at);
+        self.send_with(text, Vec::new(), None, at);
     }
 
-    /// The same, with the images pasted for it: drawn under its words.
-    pub fn send_with(&mut self, text: &str, images: Vec<Pasted>, at: u64) {
-        let entry = Entry::User { text: Text::new(text), images };
+    /// The same, with the images pasted for it (drawn under its words) and the mark of the line
+    /// ottospace wrote before them, if it did.
+    pub fn send_with(&mut self, text: &str, images: Vec<Pasted>, seen: Option<crate::presentation::Seen>, at: u64) {
+        let entry = Entry::User { text: Text::new(text), images, seen };
         if self.turn.is_some() {
             // Into the running turn: its reply streams on (`Hel`, the message, `Hello` is one) and its call stays.
             self.aside(entry);
@@ -1638,7 +1642,12 @@ impl Transcript {
             }
             Event::UserText { text, images } => {
                 self.message_there(at);
-                self.push(Entry::User { text, images });
+                // A line ottospace wrote, read back from the file: its mark, as when it was sent.
+                let (seen, text) = match crate::presentation::split(text.text()) {
+                    Some((seen, rest)) => (Some(seen), Text::new(rest)),
+                    None => (None, text),
+                };
+                self.push(Entry::User { text, images, seen });
             }
         }
     }
@@ -1938,7 +1947,7 @@ mod tests {
         assert!(grouped("tot").is_empty());
         // Titled by the sub-agent's description, its call found earlier; else the first call's.
         let mut items = run("ctoo");
-        items[1].entry = Entry::User { text: Text::new("go on"), images: Vec::new() };
+        items[1].entry = Entry::User { text: Text::new("go on"), images: Vec::new(), seen: None };
         let agent = Entry::Tool {
             id: "gone".into(),
             parent: None,
@@ -1961,7 +1970,7 @@ mod tests {
         // Led by a call with no description (SendMessage): the sub-agent's still.
         let mut items = run("ctcoo");
         items[0].entry = agent.clone();
-        items[1].entry = Entry::User { text: Text::new("go on"), images: Vec::new() };
+        items[1].entry = Entry::User { text: Text::new("go on"), images: Vec::new(), seen: None };
         if let Entry::Tool { gist, .. } = &mut items[2].entry {
             *gist = None;
         }

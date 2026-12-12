@@ -67,6 +67,7 @@ pub mod model;
 pub mod new_window;
 pub mod notice;
 pub mod palette;
+pub mod presentation;
 pub mod progress;
 pub mod projects;
 pub mod prs;
