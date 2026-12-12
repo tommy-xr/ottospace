@@ -25,7 +25,7 @@ pub(crate) fn secretary() -> Secretary {
             None => Err("no secretary in a test run".into()),
         });
     }
-    let spares = Mutex::new(Spares::new(spare::DEADLINE));
+    let spares = Mutex::new(Spares::new(spare::DEADLINE, spare::WARMUP));
     Arc::new(move |input| {
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         // The user's own `claude`, never a test run's stand-in (`talk::shell_run`'s).

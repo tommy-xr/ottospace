@@ -12,8 +12,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-/// How long a spare has to answer before the cold call stands in: it answers in 1 to 2 s.
+/// How long a started spare has to answer before the cold call stands in: it answers in 1 to 2 s.
 pub const DEADLINE: Duration = Duration::from_secs(10);
+/// How long a spare takes to start (about 2 s, 5 at worst): one younger gets the rest on top of
+/// `DEADLINE`, as it answers no sooner than a cold call would.
+pub const WARMUP: Duration = Duration::from_secs(5);
 /// What is read of a spare's stdout: its opening line lists the user's skills and plugins.
 const READ_MAX: u64 = 4 << 20;
 
@@ -22,15 +25,16 @@ const READ_MAX: u64 = 4 << 20;
 pub struct Spares {
     spare: Option<Spare>,
     deadline: Duration,
+    warmup: Duration,
 }
 
 impl Spares {
-    pub fn new(deadline: Duration) -> Self {
-        Self { spare: None, deadline }
+    pub fn new(deadline: Duration, warmup: Duration) -> Self {
+        Self { spare: None, deadline, warmup }
     }
 
     /// `input` answered by the spare, if it runs and `start` would start it the same way now (its
-    /// `key`, the arguments), within the deadline; else, or if it fails, by `cold`. Then the next
+    /// `key`, the arguments), within the deadline (and what is left of its warmup); else, or if it fails, by `cold`. Then the next
     /// spare is started from `start`: `(key, command)`, `None` for none.
     pub fn ask(
         &mut self,
@@ -42,7 +46,10 @@ impl Spares {
         let same = |spare: &Spare| next.as_ref().is_some_and(|(key, _)| *key == spare.key);
         // One started under other settings, or ended, is dropped: killed.
         let warm = match self.spare.take() {
-            Some(mut spare) if same(&spare) => spare.running().then(|| spare.ask(input, self.deadline).ok()).flatten(),
+            Some(mut spare) if same(&spare) => {
+                let deadline = self.deadline + self.warmup.saturating_sub(spare.born.elapsed());
+                spare.running().then(|| spare.ask(input, deadline).ok()).flatten()
+            }
             _ => None,
         };
         let answer = warm.map_or_else(cold, Ok);
@@ -59,6 +66,7 @@ struct Spare {
     reaped: bool,
     key: Vec<String>,
     lines: Receiver<String>,
+    born: Instant,
 }
 
 impl Spare {
@@ -82,7 +90,7 @@ impl Spare {
                 }
             }
         });
-        Some(Spare { child, reaped: false, key, lines })
+        Some(Spare { child, reaped: false, key, lines, born: Instant::now() })
     }
 
     fn running(&mut self) -> bool {
@@ -188,7 +196,7 @@ printf '{"type":"system","subtype":"init"}\n{"type":"result","is_error":false,"r
     #[test]
     fn a_spare_answers_the_next_request_and_another_is_started() {
         let log = log("reuse");
-        let mut spares = Spares::new(Duration::from_secs(5));
+        let mut spares = Spares::new(Duration::from_secs(5), Duration::ZERO);
         let colds = Cell::new(0);
         let cold = || {
             colds.set(colds.get() + 1);
@@ -209,7 +217,7 @@ printf '{"type":"system","subtype":"init"}\n{"type":"result","is_error":false,"r
     #[test]
     fn a_spare_of_other_settings_ended_or_failing_is_not_used() {
         let log = log("stale");
-        let mut spares = Spares::new(Duration::from_secs(5));
+        let mut spares = Spares::new(Duration::from_secs(5), Duration::ZERO);
         let cold = || Ok("cold".to_string());
         let with = |key: &'static str, script: &'static str| {
             let command = sh(script, &log);
@@ -232,7 +240,7 @@ printf '{"type":"system","subtype":"init"}\n{"type":"result","is_error":false,"r
     #[test]
     fn a_wedged_spare_is_killed_and_the_cold_call_answers() {
         let log = log("wedged");
-        let mut spares = Spares::new(Duration::from_millis(300));
+        let mut spares = Spares::new(Duration::from_millis(300), Duration::ZERO);
         let wedged = || Some((vec![], sh("echo $$ >> \"$0\"; sleep 100", &log)));
         spares.ask(wedged, "hi", || Ok("cold".into())).unwrap();
         let pid = started(&log, 1)[0].clone();
@@ -244,9 +252,22 @@ printf '{"type":"system","subtype":"init"}\n{"type":"result","is_error":false,"r
     }
 
     #[test]
+    fn a_young_spare_gets_the_rest_of_its_warmup() {
+        let log = log("young");
+        let mut spares = Spares::new(Duration::from_millis(100), Duration::from_secs(3));
+        // Starts slowly, as the CLI does; asked at once, past the deadline but within its warmup.
+        let slow = format!("sleep 0.5; {ANSWERS}");
+        let start = || Some((vec![], sh(&slow, &log)));
+        spares.ask(start, "hi", || Ok("cold".into())).unwrap();
+        let pid = started(&log, 1)[0].clone();
+        assert_eq!(spares.ask(start, "hi", || Ok("cold".into())), Ok(pid));
+        let _ = std::fs::remove_file(log);
+    }
+
+    #[test]
     fn dropped_spares_leave_no_process() {
         let log = log("drop");
-        let mut spares = Spares::new(Duration::from_secs(5));
+        let mut spares = Spares::new(Duration::from_secs(5), Duration::ZERO);
         // It and a process it started, as the CLI's own children would be.
         let script = "echo $$ >> \"$0\"; sleep 100 & echo $! >> \"$0\"; wait";
         spares.ask(|| Some((vec![], sh(script, &log))), "hi", || Ok("cold".into())).unwrap();
