@@ -1,0 +1,266 @@
+//! A spare `claude -p`, started ahead of its prompt so the CLI's start (about 2 s) is paid between
+//! requests rather than in one. A request takes the spare; once answered, the next is started. One
+//! prompt per process: nothing carries over. Stream-json in and out, as a text-mode `-p` gives up
+//! after 3 s with nothing on stdin and a stream-json one waits. The secretary's (`POST say`).
+
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+/// How long a spare has to answer before the cold call stands in: it answers in 1 to 2 s.
+pub const DEADLINE: Duration = Duration::from_secs(10);
+/// What is read of a spare's stdout: its opening line lists the user's skills and plugins.
+const READ_MAX: u64 = 4 << 20;
+
+/// Spares, kept one at a time. Dropped, its spare is killed; if ottospace dies first, the spare's
+/// stdin closes and it exits on its own.
+pub struct Spares {
+    spare: Option<Spare>,
+    deadline: Duration,
+}
+
+impl Spares {
+    pub fn new(deadline: Duration) -> Self {
+        Self { spare: None, deadline }
+    }
+
+    /// `input` answered by the spare, if it runs and `start` would start it the same way now (its
+    /// `key`, the arguments), within the deadline; else, or if it fails, by `cold`. Then the next
+    /// spare is started from `start`: `(key, command)`, `None` for none.
+    pub fn ask(
+        &mut self,
+        start: impl FnOnce() -> Option<(Vec<String>, Command)>,
+        input: &str,
+        cold: impl FnOnce() -> Result<String, String>,
+    ) -> Result<String, String> {
+        let next = start();
+        let same = |spare: &Spare| next.as_ref().is_some_and(|(key, _)| *key == spare.key);
+        // One started under other settings, or ended, is dropped: killed.
+        let warm = match self.spare.take() {
+            Some(mut spare) if same(&spare) => spare.running().then(|| spare.ask(input, self.deadline).ok()).flatten(),
+            _ => None,
+        };
+        let answer = warm.map_or_else(cold, Ok);
+        // After the answer, not before: two CLIs starting at once would slow this one's.
+        self.spare = next.and_then(|(key, command)| Spare::start(command, key));
+        answer
+    }
+}
+
+/// A started `claude -p` waiting for its prompt, in a session (and process group) of its own.
+struct Spare {
+    child: Child,
+    /// True once reaped: its id may then name another group, so nothing is killed.
+    reaped: bool,
+    key: Vec<String>,
+    lines: Receiver<String>,
+}
+
+impl Spare {
+    fn start(mut command: Command, key: Vec<String>) -> Option<Spare> {
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        // No controlling terminal: an interactive login shell (`zsh -i`) cannot take ottospace's,
+        // as `driver::Driver::spawn`'s.
+        // SAFETY: `setsid` is async-signal-safe and touches no memory of ours.
+        unsafe {
+            command.pre_exec(|| if libc::setsid() == -1 { Err(io::Error::last_os_error()) } else { Ok(()) });
+        }
+        let mut child = command.spawn().ok()?;
+        let stdout = child.stdout.take();
+        let (send, lines) = mpsc::channel();
+        // Read on its own thread, so a wait has a deadline; it ends with stdout.
+        thread::spawn(move || {
+            let Some(stdout) = stdout else { return };
+            for line in BufReader::new(stdout.take(READ_MAX)).lines() {
+                if line.ok().is_none_or(|line| send.send(line).is_err()) {
+                    return;
+                }
+            }
+        });
+        Some(Spare { child, reaped: false, key, lines })
+    }
+
+    fn running(&mut self) -> bool {
+        match self.child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(_)) => {
+                self.reaped = true;
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// `input` as its one prompt: the result's text within `deadline`. Its stdin then closes.
+    fn ask(mut self, input: &str, deadline: Duration) -> Result<String, String> {
+        let started = Instant::now();
+        let mut stdin = self.child.stdin.take().ok_or("no stdin")?;
+        let line = format!("{}\n", json!({ "type": "user", "message": { "role": "user", "content": input } }));
+        // Written on its own thread: a wedged CLI's full pipe never holds the deadline up.
+        thread::spawn(move || stdin.write_all(line.as_bytes()));
+        loop {
+            let left = deadline.checked_sub(started.elapsed()).ok_or("took too long")?;
+            let line = self.lines.recv_timeout(left).map_err(|why| match why {
+                RecvTimeoutError::Timeout => "took too long",
+                RecvTimeoutError::Disconnected => "ended without an answer",
+            })?;
+            if let Some(result) = result(&line) {
+                return result;
+            }
+        }
+    }
+}
+
+impl Drop for Spare {
+    fn drop(&mut self) {
+        if !self.reaped
+            && let Ok(group) = i32::try_from(self.child.id())
+        {
+            // SAFETY: `killpg` takes plain integers and touches no memory of ours.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+        }
+        let _ = self.child.wait();
+    }
+}
+
+/// A stream-json line's result, if it is the result: its text, or `Err` if it says it failed.
+fn result(line: &str) -> Option<Result<String, String>> {
+    let event: Value = serde_json::from_str(line).ok()?;
+    (event["type"] == "result").then(|| match (event["is_error"].as_bool(), event["result"].as_str()) {
+        (Some(false), Some(text)) => Ok(text.to_string()),
+        _ => Err("the agent CLI failed".into()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::path::{Path, PathBuf};
+
+    /// Answers its prompt with its own pid, after an opening line, as `claude` answers.
+    const ANSWERS: &str = r#"echo $$ >> "$0"; IFS= read -r line
+printf '{"type":"system","subtype":"init"}\n{"type":"result","is_error":false,"result":"%s"}\n' $$"#;
+
+    fn log(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("ottospace-spare-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    fn sh(script: &str, log: &Path) -> Command {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]).arg(log);
+        command
+    }
+
+    /// The pids started, once `n` have written theirs.
+    fn started(log: &Path, n: usize) -> Vec<String> {
+        let at = Instant::now();
+        loop {
+            let pids: Vec<String> =
+                std::fs::read_to_string(log).unwrap_or_default().lines().map(String::from).collect();
+            if pids.len() >= n || at.elapsed() > Duration::from_secs(5) {
+                return pids;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn gone(pid: &str) -> bool {
+        let pid: i32 = pid.parse().unwrap();
+        let at = Instant::now();
+        // SAFETY: signal 0 only asks whether the process is there.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            if at.elapsed() > Duration::from_secs(5) {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
+
+    #[test]
+    fn a_spare_answers_the_next_request_and_another_is_started() {
+        let log = log("reuse");
+        let mut spares = Spares::new(Duration::from_secs(5));
+        let colds = Cell::new(0);
+        let cold = || {
+            colds.set(colds.get() + 1);
+            Ok("cold".to_string())
+        };
+        let start = || Some((vec!["a".to_string()], sh(ANSWERS, &log)));
+        assert_eq!(spares.ask(start, "hi", cold), Ok("cold".into()), "none yet: the first is cold");
+        let first = started(&log, 1)[0].clone();
+        assert_eq!(spares.ask(start, "hi", cold), Ok(first.clone()), "the spare answers");
+        assert!(gone(&first), "used once");
+        let second = started(&log, 2)[1].clone();
+        assert_ne!(first, second);
+        assert_eq!(spares.ask(start, "hi", cold), Ok(second), "the next one answers the next");
+        assert_eq!(colds.get(), 1);
+        let _ = std::fs::remove_file(log);
+    }
+
+    #[test]
+    fn a_spare_of_other_settings_ended_or_failing_is_not_used() {
+        let log = log("stale");
+        let mut spares = Spares::new(Duration::from_secs(5));
+        let cold = || Ok("cold".to_string());
+        let with = |key: &'static str, script: &'static str| {
+            let command = sh(script, &log);
+            move || Some((vec![key.to_string()], command))
+        };
+        assert_eq!(spares.ask(with("haiku", ANSWERS), "hi", cold), Ok("cold".into()));
+        let haiku = started(&log, 1)[0].clone();
+        // The model changed: the spare is killed, unused, and one of the new model started.
+        assert_eq!(spares.ask(with("sonnet", "echo $$ >> \"$0\"; exit 0"), "hi", cold), Ok("cold".into()));
+        assert!(gone(&haiku));
+        started(&log, 2);
+        thread::sleep(Duration::from_millis(300));
+        let failing = r#"echo $$ >> "$0"; read -r line; echo '{"type":"result","is_error":true,"result":"x"}'"#;
+        assert_eq!(spares.ask(with("sonnet", failing), "hi", cold), Ok("cold".into()), "it had ended");
+        started(&log, 3);
+        assert_eq!(spares.ask(with("sonnet", ANSWERS), "hi", cold), Ok("cold".into()), "it said it failed");
+        let _ = std::fs::remove_file(log);
+    }
+
+    #[test]
+    fn a_wedged_spare_is_killed_and_the_cold_call_answers() {
+        let log = log("wedged");
+        let mut spares = Spares::new(Duration::from_millis(300));
+        let wedged = || Some((vec![], sh("echo $$ >> \"$0\"; sleep 100", &log)));
+        spares.ask(wedged, "hi", || Ok("cold".into())).unwrap();
+        let pid = started(&log, 1)[0].clone();
+        let at = Instant::now();
+        assert_eq!(spares.ask(wedged, "hi", || Ok("cold".into())), Ok("cold".into()));
+        assert!(at.elapsed() < Duration::from_secs(2), "its deadline, then the cold call");
+        assert!(gone(&pid));
+        let _ = std::fs::remove_file(log);
+    }
+
+    #[test]
+    fn dropped_spares_leave_no_process() {
+        let log = log("drop");
+        let mut spares = Spares::new(Duration::from_secs(5));
+        // It and a process it started, as the CLI's own children would be.
+        let script = "echo $$ >> \"$0\"; sleep 100 & echo $! >> \"$0\"; wait";
+        spares.ask(|| Some((vec![], sh(script, &log))), "hi", || Ok("cold".into())).unwrap();
+        let pids = started(&log, 2);
+        drop(spares);
+        assert!(pids.iter().all(|pid| gone(pid)), "{pids:?}");
+        let _ = std::fs::remove_file(log);
+    }
+
+    #[test]
+    fn only_the_result_line_is_the_answer() {
+        assert_eq!(result(r#"{"type":"system","subtype":"init"}"#), None);
+        assert_eq!(result("not json"), None);
+        assert_eq!(result(r#"{"type":"result","is_error":false,"result":"{}"}"#), Some(Ok("{}".into())));
+        assert!(result(r#"{"type":"result","is_error":true,"result":"x"}"#).unwrap().is_err());
+    }
+}

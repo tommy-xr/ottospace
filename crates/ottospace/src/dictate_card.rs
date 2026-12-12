@@ -95,6 +95,16 @@ pub(crate) fn no_tools_run(
     input: &str,
     name: &str,
 ) -> Result<String, String> {
+    answer(no_tools_command(script, args, path, name)?, input)
+}
+
+/// What `no_tools_run` runs: also the secretary's spare (`ottospace_agents::spare`).
+pub(crate) fn no_tools_command(
+    script: &str,
+    args: Vec<String>,
+    path: Option<(&str, String)>,
+    name: &str,
+) -> Result<Command, String> {
     // As an agent runs: the user's login shell finds `claude`; the arguments are positional. From
     // an empty folder of its own (`name`), never a pane's: no repository's `.claude` (its hooks) or
     // `CLAUDE.md` loads.
@@ -102,7 +112,7 @@ pub(crate) fn no_tools_run(
     std::fs::create_dir_all(&empty).map_err(|why| format!("{name}'s folder: {why}"))?;
     let mut command = Command::new(crate::terminal::login_shell());
     command.args(["-lic", script, name]).args(&args).envs(path).current_dir(empty);
-    answer(command, input)
+    Ok(command)
 }
 
 /// The badge's colour and word.
