@@ -5584,7 +5584,15 @@ impl Run {
                     && (chat.unasked || chat.transcript.mode.as_deref() == Some(crate::routines::BYPASS))
             })
         };
-        for (subject, text) in device_queued.iter().filter(|_| origin != Origin::User) {
+        // A device with `control` may send the queue of the task it names to one: as strong as a
+        // shell, as the user.
+        let sends_as_user = |subject: &Subject| {
+            matches!((&action, origin), (Action::RemoteSendNow { task }, Origin::Remote(g))
+                if g.control && *subject == Subject::Task(*task))
+        };
+        for (subject, text) in
+            device_queued.iter().filter(|(subject, _)| origin != Origin::User && !sends_as_user(subject))
+        {
             let sent = effects
                 .iter()
                 .any(|e| matches!(e, Effect::AgentSend { task, text: t } if task == subject && t == text));
