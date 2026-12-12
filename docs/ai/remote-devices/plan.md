@@ -747,8 +747,18 @@ meant for a listener before a restart names none of the new ones. `open`, `next`
 `commitsIn: 0`). When the model fails (no answer in 30 s, no JSON, an id or option not listed),
 `voice`'s rule chooses: a message to `focus` if listed, else a new task of the words; `fallback`
 says why. Held actions are kept in memory, the last 64 settled for a cancel's answer; a restart
-forgets them. Latency: the recogniser about 1.4 s for a short clip, the model 4 to 8 s, most of it
-`claude -p` starting; one model call runs at a time.
+forgets them. One model call runs at a time.
+
+Latency: the recogniser under 1 s for a short clip (with the reads); a cold `claude -p` 3.5 to 7 s,
+most of it the CLI starting. So from the first `say` on, a spare is kept started
+(`ottospace_agents::spare`): the same `claude -p`, stream-json in and out (a text-mode one gives up
+after 3 s with nothing on stdin), waiting for its one prompt. A `say` takes it, then starts the
+next once answered; one prompt per process, so nothing carries over. Measured: the model step 0.9
+to 2.2 s with a spare, against 3.3 to 6.6 s cold; a `say` within a second or two of the last finds
+its spare still starting, about as slow as cold. A spare is not used if `summarize.model` changed
+or it ended; one that has not answered in 10 s (plus what is left of its first 5 s) is killed and
+a cold call answers. It is killed with the listener; if ottospace dies first, its stdin closes and
+it exits. Tests use a fake program (`spare`'s), never `claude`.
 
 **Risk.** The model reads the tasks' titles and conversations, which carry agents' and tools'
 words: text there can steer which task a message goes to, what it says, or which option an
