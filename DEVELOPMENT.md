@@ -59,6 +59,8 @@ so it has a Dock icon and its own identity.
 `CEF_PATH` names another folder of CEF 158's binaries (an Intel Mac needs one: the download is
 Apple silicon's); one whose `include/cef_version.h` names no or another version is refused. Quit an
 installed ottospace first, or give this one its own `OTTOSPACE_SOCKET`.
+`OTTOSPACE_BUILD_MARK=<text>` at build time shows `<text>` in the status bar after the mode, to tell
+that build from your usual one; without it nothing shows.
 
 Chromium (CEF) draws web panes. Its framework
 and five helper apps sit inside the bundle (`target/web/ottospace.app`, ~500 MB); a bare binary
