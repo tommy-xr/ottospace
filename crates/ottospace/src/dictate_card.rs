@@ -23,7 +23,12 @@ const ANSWER_MAX: u64 = 16 * 1024;
 /// Runs `command` with `input` on its stdin, its answer back within `TIMEOUT`, one deadline for
 /// all of it. In a process group of its own: past the deadline the group goes, the shell, the
 /// CLI and anything they started.
-pub(crate) fn answer(mut command: Command, input: &str) -> Result<String, String> {
+pub(crate) fn answer(command: Command, input: &str) -> Result<String, String> {
+    answer_within(command, input, TIMEOUT)
+}
+
+/// `answer`, its deadline `wait`: also the say router's cold call, within what the device has left.
+pub(crate) fn answer_within(mut command: Command, input: &str, wait: Duration) -> Result<String, String> {
     use std::os::unix::process::CommandExt;
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
     let mut child = command.spawn().map_err(|why| format!("the agent CLI did not start: {why}"))?;
@@ -43,7 +48,7 @@ pub(crate) fn answer(mut command: Command, input: &str) -> Result<String, String
         // SAFETY: a signal to the group this child leads.
         unsafe { libc::kill(-group, libc::SIGKILL) };
     };
-    let out = match read.recv_timeout(TIMEOUT) {
+    let out = match read.recv_timeout(wait) {
         Ok(out) => out,
         Err(_) => {
             gone();
@@ -55,7 +60,7 @@ pub(crate) fn answer(mut command: Command, input: &str) -> Result<String, String
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(out),
             Ok(Some(_)) => return Err("the agent CLI failed".into()),
-            Ok(None) if started.elapsed() > TIMEOUT => {
+            Ok(None) if started.elapsed() > wait => {
                 gone();
                 let _ = child.wait();
                 return Err("the agent CLI took too long".into());
