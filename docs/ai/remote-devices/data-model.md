@@ -56,6 +56,7 @@ Agent ── Task?           (a live session: a task's, or none's)
 | `runner` | string or null | `claude`, `codex`: who runs or would run it |
 | `doing` | string or null | What its agent does now: the call it waits on, `Working`, or null while no turn runs |
 | `card` | number or null | The ticket of the card it waits on |
+| `queued` | number | How many messages wait in its queue; `queue/send` sends them where its Send now is offered, as many as fit five images |
 | `needs` | bool | A needs line shows: its words are in its Brief |
 
 Writes:
@@ -66,9 +67,10 @@ Writes:
   an armed routine's run that asks for it), `control` too: else `403`. A message queued without
   `control` is never sent by itself to an agent that has come to ask nothing: the queue waits
   for the user's ↵ (`held`).
-- `POST tasks/<id>/queue/send` (`answer`; no body) → `{"sent": true}`. Its queued messages now, as
+- `POST tasks/<id>/queue/send` (`answer`; no body), or the socket's `{"op": "send", "id", "task"}`
+  → `{"sent": true, "count": 2, "stopped": false}`. Its queued messages now, as
   its Send now: into the running turn where its runner takes one, else the turn stopped and the
-  queue first. `409`: nothing queued, a card waits, or its agent does not run. To an agent that
+  queue first. `count`: how many went, as one message; `stopped`: the turn was stopped for them. `409`: nothing queued, a card waits, or its agent does not run. To an agent that
   asks nothing, `control` too (`403`); what a device without `control` sends stays held from one.
 - `POST tasks/<id>/stop` (`answer`; no body) → `{"stopped": true}`. Its running turn stopped, as
   Esc in its conversation; its queue held. `409`: no turn runs, its agent is stopping, or its

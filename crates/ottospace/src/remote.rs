@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use gpui::{Context, Window};
 use ottospace_core::features::Feature;
 use ottospace_core::model::remote::{Grants, Refused, ToolCalls};
+use ottospace_core::talk::Subject;
 use ottospace_core::{Action, Effect, Origin, compose, settings};
 use ottospace_remote::server::{Ask, Call, Config, Reply, Server};
 use serde_json::{Value, json};
@@ -496,8 +497,19 @@ impl Workspace {
                 if let Err(why) = model.remote_send_now_check(task, grants) {
                     return refused(why);
                 }
-                self.dispatch(Action::RemoteSendNow { task }, Origin::Remote(grants), window, cx);
-                ok(json!({ "sent": true }))
+                // What went, for the device to say: `count` messages as one; `stopped`, the turn
+                // stopped for it (it goes once that ends).
+                let count = model.queue_send_count(&Subject::Task(task));
+                let effects = self.dispatch(Action::RemoteSendNow { task }, Origin::Remote(grants), window, cx);
+                // Checked again as it is carried out (a tick may come first): nothing done, none sent.
+                let stopped = effects.iter().any(|effect| matches!(effect, Effect::AgentInterrupt { .. }));
+                let sent = effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::AgentSend { .. } | Effect::AgentSendWith { .. }));
+                if !sent && !stopped {
+                    return refused(Refused::Unqueued);
+                }
+                ok(json!({ "sent": true, "count": count, "stopped": stopped }))
             }
             Ask::Snooze { task, minutes } => {
                 if let Err(why) = model.remote_snooze_check(task) {
