@@ -861,7 +861,8 @@ GET changes?since=3&wait=20000
   `held`: the queue waits for the user's ↵ (they stopped the turn, or it was read back at a
   restart). A sent or queued message, a Send now, a new task and a clip's message move `tasks` and
   `conversation/<task>` on the feed and the socket, as the Mac's own do.
-- A task's `queued` is how many messages wait in its queue: what its Send now sends.
+- A task's `queued` is how many messages wait in its queue; its Send now sends them, as many as fit
+  five images.
 
 **WebSocket** (`GET events`, plain `ws://`). From the Mac, one JSON text message each:
 

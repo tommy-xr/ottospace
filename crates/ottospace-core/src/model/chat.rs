@@ -752,21 +752,30 @@ impl Model {
 
     /// `subject`'s queue's Send now: its front (`queue_send_count`) as one message now, as
     /// `send_now` sends it ("a" and "b" go as "a\n\nb"). The user's on the shown conversation, or
-    /// a device's on the task it names.
-    pub(super) fn send_queue_now(&mut self, subject: &Subject, effects: &mut Vec<Effect>) {
+    /// a device's on the task it names. `device`: a device's without `control`, so a device's
+    /// message among them keeps its mark if the merged one is queued again (`Queued::device`).
+    pub(super) fn send_queue_now(&mut self, subject: &Subject, device: bool, effects: &mut Vec<Effect>) {
         let taken = self.queue_send_count(subject);
         let Some(queue) = self.queue_mut(subject).filter(|_| taken > 0) else { return };
         let sent: Vec<Queued> = queue.drain(..taken).collect();
         let text = sent.iter().map(|queued| queued.text.as_str()).collect::<Vec<_>>().join("\n\n");
+        let device = device && sent.iter().any(|queued| queued.device);
         let images = sent.into_iter().flat_map(|queued| queued.images).collect();
-        self.send_now(subject, text, images, effects);
+        self.send_now(subject, text, images, device, effects);
     }
 
     /// `text` now, in `subject`'s conversation: into its turn where its runner takes that; else
     /// first in the queue, and the turn stopped (it goes once the turn has ended).
     /// Idle, it is simply sent.
     /// A card waits (a question first), or the agent stops: it goes first in the queue instead.
-    fn send_now(&mut self, subject: &Subject, text: String, images: Vec<Pasted>, effects: &mut Vec<Effect>) {
+    fn send_now(
+        &mut self,
+        subject: &Subject,
+        text: String,
+        images: Vec<Pasted>,
+        device: bool,
+        effects: &mut Vec<Effect>,
+    ) {
         let subject = subject.clone();
         let (now, stops, ending) = (self.now, self.send_now_stops(&subject), self.is_ending(&subject));
         let Some(chat) = self.chat_mut(&subject) else { return };
@@ -781,7 +790,7 @@ impl Model {
             (chat.draft, chat.images) = (Field::lines_of(&text, MAX_DRAFT), images);
             return self.chat_state(&subject);
         } else {
-            let queued = self.queued(text, images);
+            let queued = Queued { device, ..self.queued(text, images) };
             if let Some(queue) = self.queue_mut(&subject) {
                 queue.insert(0, queued);
             }
@@ -1233,14 +1242,14 @@ impl Model {
                 chat.draft = Field::lines(MAX_DRAFT);
                 let images = std::mem::take(&mut chat.images);
                 let subject = chat.subject.clone();
-                self.send_now(&subject, text, images, effects);
+                self.send_now(&subject, text, images, false, effects);
             }
             // Not while the user's editor has the draft: an edit would be written over by its save.
             Action::QueueEdit { .. } if shown.as_ref().is_some_and(|subject| self.edits(subject)) => {}
             // By the row's id: a row the queue has moved on from (sent meanwhile) is no other row.
             Action::QueueSendAll => {
                 if let Some(subject) = self.shown_chat().map(|chat| chat.subject.clone()) {
-                    self.send_queue_now(&subject, effects);
+                    self.send_queue_now(&subject, false, effects);
                 }
             }
             act @ (Action::QueueRemove { id } | Action::QueueEdit { id }) => {

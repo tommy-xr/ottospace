@@ -494,9 +494,10 @@ impl Workspace {
                     .any(|effect| matches!(effect, Effect::AgentSend { .. } | Effect::AgentSendWith { .. }));
                 match sent || stopped {
                     true => ok(json!({ "sent": true, "count": count, "stopped": stopped })),
-                    false => refused(
-                        self.model.remote_queue_send_check(task, grants).err().unwrap_or(Refused::NothingQueued),
-                    ),
+                    false => match self.model.remote_queue_send_check(task, grants) {
+                        Err(why) => refused(why),
+                        Ok(_) => said(409, "not sent: send it again"),
+                    },
                 }
             }
             // Answered as the reader's call comes back (`remote_file`).

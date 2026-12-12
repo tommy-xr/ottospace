@@ -685,7 +685,7 @@ impl Model {
             }
             Action::RemoteQueueSend { task } => {
                 if self.remote_queue_send_check(task, grants).is_ok() {
-                    self.send_queue_now(&Subject::Task(task), effects);
+                    self.send_queue_now(&Subject::Task(task), !grants.control, effects);
                 }
             }
             Action::RemoteTask { line, known } => {
@@ -1293,6 +1293,22 @@ mod tests {
         assert_eq!(idle.queue_of(&one).len(), 1, "held: the turn's end sent nothing");
         let effects = idle.update(send(1).sent_by(Origin::Remote(ALL)));
         assert_eq!(effects, vec![Effect::AgentSend { task: one, text: "c".into() }]);
+    }
+
+    #[test]
+    fn a_devices_message_merged_by_its_send_now_keeps_its_mark_when_queued_again() {
+        let one = Subject::Task(1);
+        let answer_only = Grants { control: false, ..ALL };
+        for (grants, kept) in [(answer_only, true), (ALL, false)] {
+            let mut m = queued_while_running(&["a", "b"]);
+            m.tasks.list.iter_mut().find(|task| task.id == 1).expect("task 1").queued[1].device = true;
+            // A runner that takes nothing mid-turn: the merged message goes first, the turn stopped.
+            let task = m.tasks.list.iter_mut().find(|task| task.id == 1).expect("task 1");
+            task.session = Some(crate::sessions::Link { runner: "made-up".into(), id: "s".into(), state: None });
+            let effects = m.update(send(1).sent_by(Origin::Remote(grants)));
+            assert_eq!(effects, vec![Effect::AgentInterrupt { task: one.clone() }]);
+            assert_eq!(m.queue_of(&one)[0].device, kept, "{grants:?}");
+        }
     }
 
     #[test]
