@@ -383,9 +383,14 @@ fn the_socket_pushes_changes_with_a_terminals_screen_and_takes_input() {
     assert_eq!(next_of(&mut events, "reply")["body"], json!({ "sent": true }));
     events.send(&json!({ "op": "task", "id": 5, "text": "fix it" })).unwrap();
     assert_eq!(next_of(&mut events, "reply")["body"], json!({ "task": 2 }));
+    // A queue's Send now, as `POST tasks/<id>/queue/send`: the shell's refusal, as it says it.
+    events.send(&json!({ "op": "send", "id": 6, "task": 1 })).unwrap();
+    let reply = next_of(&mut events, "reply");
+    assert_eq!((reply["id"].as_u64(), reply["status"].as_u64()), (Some(6), Some(409)));
     events.send(&json!({ "op": "shell", "id": 3 })).unwrap();
     assert_eq!(next_of(&mut events, "reply")["status"], 400);
     assert!(shell.lock().unwrap().sent.contains(&Ask::Input { pane: 5, text: "q".into() }));
+    assert!(shell.lock().unwrap().sent.contains(&Ask::QueueSend(1)));
 }
 
 #[test]

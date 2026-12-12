@@ -67,7 +67,7 @@ pub enum Ask {
     },
     /// A task's running turn stopped. `{"stopped": true}`.
     Stop(u32),
-    /// A task's queued messages sent now. `{"sent": true}`.
+    /// A task's queued messages sent now. `{"sent": true, "count": 2, "stopped": false}`.
     QueueSend(u32),
     /// A task snoozed for `minutes` (1 to 10,080). `{"snoozed": true, "until": <ms>}`.
     Snooze {
@@ -734,7 +734,8 @@ fn events(
 
 /// A device's message on the socket: `{"op": "answer", "id": 1, "task": 3, "ticket": 7, "run": 2,
 /// "answers": [[0]]}`, `{"op": "input", "id": 2, "pane": 5, "text": "ls\r"}`, `{"op": "message",
-/// "id": 3, "task": 3, "text": "go on"}` or `{"op": "task", "id": 4, "text": "fix it"}`. Its reply:
+/// "id": 3, "task": 3, "text": "go on"}`, `{"op": "send", "id": 5, "task": 3}` (its queue's Send
+/// now) or `{"op": "task", "id": 4, "text": "fix it"}`. Its reply:
 /// `{"type": "reply", "id": 1, "status": 200, "body": {...}}`.
 fn device_message(text: &str, shared: &Shared) -> Value {
     let message: Value = serde_json::from_str(text).unwrap_or_default();
@@ -744,6 +745,7 @@ fn device_message(text: &str, shared: &Shared) -> Value {
         Some("answer") => number("task").and_then(|task| answer(task, &message)),
         Some("input") => number("pane").and_then(|pane| input(pane, &message)),
         Some("message") => number("task").and_then(|task| self::message(task, &message)),
+        Some("send") => number("task").map(Ask::QueueSend),
         Some("task") => new_task(&message),
         _ => None,
     };
