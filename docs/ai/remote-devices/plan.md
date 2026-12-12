@@ -608,6 +608,16 @@ custom headers.
   not the socket (a router may take 30 s). Tested by the core's `remote_say` tests, the loopback
   test `said_words_are_routed_then_sent_filed_or_kept`, and the e2e test
   `a_remote_device_says_words_and_the_router_files_or_sends_them` (`OTTOSPACE_SAY` a stand-in).
+- **The router's spare.** A cold `claude -p` spends most of its time starting. So from the first
+  `say` on, a spare is kept started (`ottospace_agents::spare`): the same `claude -p`, stream-json
+  in and out (a text-mode one gives up after 3 s with nothing on stdin), waiting for its one
+  prompt. A `say` takes it, then starts the next once answered; one prompt per process, so nothing
+  carries over. Measured (`propose`, JSON words, six each): the model step 1.2 to 2.5 s with a
+  spare, against 3.9 to 5.5 s cold. A spare is not used if `summarize.model` changed or it ended;
+  one that has not answered in 10 s (plus what is left of its first 5 s) is killed and a cold call
+  answers while the device still waits (40 s). After a spare fails, the next request is cold (none is
+  started in its place). It is killed with the listener, its process group too; if ottospace
+  dies first, its stdin closes and it exits. Tests use a fake program (`spare`'s), never `claude`.
 
 **Deferred**: Noise (§3), pairing and per-device keys (§2), the Keystore, trusted networks and
 `IP_BOUND_IF` (§1), the Devices tool and its status-bar line (§8), streamed speech and its

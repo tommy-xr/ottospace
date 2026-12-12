@@ -12,6 +12,7 @@ pub mod driver;
 pub mod lines;
 pub mod payload;
 pub mod say;
+pub mod spare;
 pub mod summarize;
 pub mod translate;
 

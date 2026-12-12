@@ -1,16 +1,19 @@
 //! A device's `POST say`, routed on the Mac: the core writes the router's input
 //! (`Model::remote_say_input`), the router (`claude -p` with no tools, the summarizer's model,
 //! `ottospace_agents::say`) answers off the main thread, and the core checks its decision
-//! (`remote_say_decide`). The transport then carries it out as the device's own request. In a test
-//! run, the stand-in `OTTOSPACE_SAY` names answers, or none — unless `OTTOSPACE_VOICE_REAL` asks
-//! for the real one (a private instance a person talks to from a headset). Neither words nor
-//! answer are logged.
+//! (`remote_say_decide`). From the first `say` on, a spare router is kept started
+//! (`ottospace_agents::spare`), so a request skips the CLI's start; it goes with the listener.
+//! The transport then carries it out as the device's own request. In a test run, the stand-in
+//! `OTTOSPACE_SAY` names answers, or none — unless `OTTOSPACE_VOICE_REAL` asks for the real one (a
+//! private instance a person talks to from a headset). Neither words nor answer are logged.
 
 use std::process::Command;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::Instant;
 
 use gpui::{Context, Window};
+use ottospace_agents::spare::Spares;
 use ottospace_core::model::remote_say;
 use ottospace_core::{Action, Origin};
 use ottospace_remote::server::{Ask, Call, ROUTE_TIMEOUT, Reply};
@@ -31,18 +34,30 @@ impl Drop for Routing {
     }
 }
 
-/// The router's raw answer to `input`. Waits: off the main thread.
-fn route(input: &str) -> Result<String, String> {
+/// The router's raw answer to `input`: the spare's, else a cold call's while the device still
+/// waits (`gives_up`). Waits: off the main thread.
+fn route(input: &str, spares: &Mutex<Spares>, gives_up: Instant) -> Result<String, String> {
     if std::env::var_os("OTTOSPACE_E2E").is_some() && std::env::var_os("OTTOSPACE_VOICE_REAL").is_none() {
         let stand_in = std::env::var("OTTOSPACE_SAY").map_err(|_| "no router in a test run")?;
         return answer(Command::new(stand_in), input);
     }
     let settings = config::live().summarize.clone().unwrap_or_default();
-    let argv = ottospace_agents::translate::no_tools(settings.model(), ottospace_agents::say::SYSTEM)
-        .ok_or("summarize.model is no model")?;
-    // The user's own `claude`, never a test run's stand-in (`talk::shell_run`'s).
-    let (script, args) = ottospace_core::agents::shell_run(argv.program, &argv.args, None);
-    answer(no_tools_command(script, args, None, "ottospace-say")?, input)
+    let model = settings.model();
+    // The user's own `claude`, never a test run's stand-in (`talk::shell_run`'s); its arguments
+    // say whether a spare was started the same way.
+    let run = |argv: Option<ottospace_agents::Argv>| -> Result<(Vec<String>, Command), String> {
+        let argv = argv.ok_or("summarize.model is no model")?;
+        let (script, args) = ottospace_core::agents::shell_run(argv.program, &argv.args, None);
+        Ok((args.clone(), no_tools_command(script, args, None, "ottospace-say")?))
+    };
+    let cold = || {
+        if Instant::now() >= gives_up {
+            return Err("the device stopped waiting".into());
+        }
+        answer(run(ottospace_agents::say::claude(model))?.1, input)
+    };
+    let start = || run(ottospace_agents::say::spare(model)).ok();
+    spares.lock().unwrap_or_else(|e| e.into_inner()).ask(start, input, cold)
 }
 
 /// `reply` with the words beside it, so the device keeps them: added before the gate, never after.
@@ -60,6 +75,8 @@ impl Workspace {
         if !grants.answer && !grants.start {
             return self.remote.answer(&call.reply, Reply::Json(403, json!({ "error": "this device may not say" })));
         }
+        // Only a running listener's calls come: its spare goes with it.
+        let Some(spares) = self.remote.running.as_ref().map(|running| running.spares.clone()) else { return };
         if ROUTING.compare_exchange(false, true, SeqCst, SeqCst).is_err() {
             let busy = json!({ "error": "the router is busy with another say: send it again" });
             // A clip's words are kept: heard once, said again without it.
@@ -84,7 +101,7 @@ impl Workspace {
                     if Instant::now() >= gives_up {
                         return Err("the device stopped waiting".into());
                     }
-                    route(&input)
+                    route(&input, &spares, gives_up)
                 })
                 .await;
             let _ = this.update_in(cx, |this, _, _| {

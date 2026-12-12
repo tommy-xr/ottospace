@@ -9,6 +9,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Window};
@@ -51,6 +52,8 @@ struct Running {
     addrs: Vec<SocketAddr>,
     missing: bool,
     control: bool,
+    /// The say router's spare (`say::route`): killed with the listener.
+    spares: Arc<Mutex<ottospace_agents::spare::Spares>>,
 }
 
 /// The token's file: `<home>/remote/token`, the owner's alone.
@@ -233,7 +236,10 @@ impl Listener {
         let mut server = Server::start(config, calls, wake)?;
         let failed = server.rebind(&addrs);
         let missing = !failed.is_empty();
-        Ok((Running { server, calls: received, token, addrs, missing, control }, failed))
+        let spares =
+            ottospace_agents::spare::Spares::new(ottospace_agents::spare::DEADLINE, ottospace_agents::spare::WARMUP);
+        let spares = Arc::new(Mutex::new(spares));
+        Ok((Running { server, calls: received, token, addrs, missing, control, spares }, failed))
     }
 
     fn grants(&self) -> Grants {
