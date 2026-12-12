@@ -545,11 +545,11 @@ custom headers.
   at once), and a valid one is never replaced. No reply and no pushed message holds it, nor any
   live task pass (`pass::hide`, as the control socket's): a pass an agent quotes, a tab's title,
   the Mac's draft, a screen, each read `[hidden]`.
-- **Grants**: `read`, `answer` (a card, or a message to a task's agent) and `start` (a new
+- **Grants**: `read`, `answer` (a card, a message to a task's agent, or its queue's Send now) and `start` (a new
   task, its agent started), always; `control` (type into a task's terminal) only with
   `remote.control: true`, default false, where §4 has it on. Telling an agent that asks nothing
   (`bypassPermissions`, started so or switched to it, or an armed routine's run that asks for it)
-  is as strong as a shell: a message to one, or a start of one, needs `control` too (`403`), and
+  is as strong as a shell: a message to one, its queue's Send now, or a start of one, needs `control` too (`403`), and
   a message queued without `control` is not sent by itself once its agent has come to ask
   nothing: the queue waits for the user's ↵. Claude's `auto` and `acceptEdits` still ask for
   commands: `answer` is enough. A device's action is
@@ -562,9 +562,16 @@ custom headers.
   queued while a turn runs or a card waits, and queued for the start of one that does not run
   (which it is then; a new session's own first turn goes first). It waits in the task's queue,
   not the Mac's composer, so a start that fails leaves it there. An agent that is stopping
-  refuses it (`409`): nothing restarts one for a device. A new task is what the new-task box's ↵ does: the line read for its tags, a long
-  first line cut into the title and asked whole, the agent started. Neither changes what the
-  Mac shows: no drawer, space, tab or focus; and neither makes a worktree (only the user's ↵ does).
+  refuses it (`409`): nothing restarts one for a device. A task's **Send now** is what its queue's
+  Send now (⌘↵ on an empty composer) does on the Mac, for the task the device names, shown there or
+  not: the queue as one message now (as many as fit five images; the rest stay queued), a held one
+  too (`held`: the queue waiting for the user's ↵), into the running turn where its runner takes
+  messages mid-turn (Claude Code and Codex do), else the turn stopped and the message first in the
+  queue, sent once it has; idle, sent at once. Only where the Mac would offer it: its agent runs (a
+  message starts one; Send now does not), no question waits, it is not stopping, and its queue has
+  something (each `409`). A new task is what the new-task box's ↵ does: the line read for its tags, a long
+  first line cut into the title and asked whole, the agent started. None of these changes what the
+  Mac shows: no drawer, space, tab or focus; and none makes a worktree (only the user's ↵ does).
   Nor does an answer: one to the card on show in Decisions, its last too, leaves Decisions on show
   until the person's next step. Typing into a terminal leaves its scroll position and the command
   a workspace offered there alone.
@@ -601,6 +608,16 @@ custom headers.
   not the socket (a router may take 30 s). Tested by the core's `remote_say` tests, the loopback
   test `said_words_are_routed_then_sent_filed_or_kept`, and the e2e test
   `a_remote_device_says_words_and_the_router_files_or_sends_them` (`OTTOSPACE_SAY` a stand-in).
+- **The router's spare.** A cold `claude -p` spends most of its time starting. So from the first
+  `say` on, a spare is kept started (`ottospace_agents::spare`): the same `claude -p`, stream-json
+  in and out (a text-mode one gives up after 3 s with nothing on stdin), waiting for its one
+  prompt. A `say` takes it, then starts the next once answered; one prompt per process, so nothing
+  carries over. Measured (`propose`, JSON words, six each): the model step 1.2 to 2.5 s with a
+  spare, against 3.9 to 5.5 s cold. A spare is not used if `summarize.model` changed or it ended;
+  one that has not answered in 10 s (plus what is left of its first 5 s) is killed and a cold call
+  answers while the device still waits (40 s). After a spare fails, the next request is cold (none is
+  started in its place). It is killed with the listener, its process group too; if ottospace
+  dies first, its stdin closes and it exits. Tests use a fake program (`spare`'s), never `claude`.
 
 **Deferred**: Noise (§3), pairing and per-device keys (§2), the Keystore, trusted networks and
 `IP_BOUND_IF` (§1), the Devices tool and its status-bar line (§8), streamed speech and its
@@ -649,7 +666,9 @@ off; WireGuard carries everything, and only the owner's tailnet devices reach th
 true at) and `epoch` (random, made each time the listener starts). Errors are
 `{"error": "..."}` with `400` bad body or no text (or a broken WAV: cut short, half a sample; a `voice` `task` that is not one id; an answer without `run`; a socket without its key or version 13), `403` no `control` (to type, or to tell an agent that asks nothing), `404` no such thing or
 wrong token, `405` wrong method, `409` stale card (or a message the task cannot take: done, run
-in a terminal, its session at work elsewhere, its agent stopping, its queue full), `413`/`431` too large, `415` a clip
+in a terminal, its session at work elsewhere, its agent stopping, its queue full; or a Send now
+it cannot take: its queue empty, run in a terminal, its agent stopping or not running, a question
+waiting), `413`/`431` too large, `415` a clip
 not `audio/wav`, `422` answers that do not fit (a clip of another format, a repository not listed,
 no title, no words heard), `426` the socket without `Upgrade: websocket` and `Connection: Upgrade`, `503` the app did not answer in
 5 s (a new task whose line is read later than that is not filed: the device may send it
@@ -676,6 +695,7 @@ says its `text` beside the error, so the device keeps the words.
 | `POST cards/<task>/answer` `{"ticket":7,"run":2,"answers":[[0],[1,2]]}` | Each question's picked options. `{"answered":true}` |
 | `POST terminals/<pane>/input` `{"text":"ls\r"}` | Typed into the terminal (`control`). `{"typed":true}` |
 | `POST tasks/<id>/message` `{"text":"and run the tests"}` | To its agent, as its composer's ↵ (`answer`). `{"sent":true}` |
+| `POST tasks/<id>/queue/send` | Its queue's Send now (`answer`; no body). `{"sent":true,"count":2,"stopped":false}`: `count` messages went as one; `stopped`, its turn was stopped for it (it goes once that ends) |
 | `POST tasks` `{"text":"fix the login","repo":"app"}` | A new task, as the new-task box's ↵ (`start`; `repo` optional). `{"task":2}` |
 | `POST voice?task=<id>`, `POST voice` | A clip (`Content-Type: audio/wav`), heard on the Mac, then a message to `id`, or a new task. `{"text":"…","task":2,"created":true}` |
 | `POST say[?propose=1]` `{"text":"…","context":{"task":1,"pane":3,"repo":"app","note":"…"}}`, or a clip with `?task=&pane=&repo=&note=` (URL-encoded) | Routed on the Mac to a message, a new task or nothing (`answer` or `start` for what it decides). `{"text":"…","did":"message","task":1,"created":false,"decision":{…}}`; with `propose`, `{"text":"…","decision":{…}}` |
@@ -683,7 +703,7 @@ says its `text` beside the error, so the device keeps the words.
 ```
 GET tasks
 {"tasks":[{"id":1,"title":"fix the login","group":"needs_you","state":"needs_you","priority":3,
-  "project":null,"repo":null,"agent":null,"runner":"claude","doing":"Bash","card":7,"needs":false}],
+  "project":null,"repo":null,"agent":null,"runner":"claude","doing":"Bash","card":7,"queued":0,"needs":false}],
  "repos":["app","web"],"seq":4,"epoch":"cbc020ff5f5a90d7"}
 
 GET cards
@@ -726,6 +746,11 @@ GET tasks/1/conversation
 
 POST tasks/1/message {"text":"then push"}
 {"sent":true,"seq":4,"epoch":"..."}
+
+POST tasks/1/queue/send
+{"sent":true,"count":2,"stopped":false,"seq":4,"epoch":"..."}
+POST tasks/1/queue/send   (again)
+{"error":"its queue is empty: nothing to send"}
 
 POST tasks {"text":"fix the login","repo":"app"}
 {"task":2,"seq":4,"epoch":"..."}
@@ -834,8 +859,10 @@ GET changes?since=3&wait=20000
   its agent, in the order they go: one the user's ↵ held on the Mac for its start first (`id`
   null), then its queue (a device's go there).
   `held`: the queue waits for the user's ↵ (they stopped the turn, or it was read back at a
-  restart). A sent or queued message, a new task and a clip's message move `tasks` and
+  restart). A sent or queued message, a Send now, a new task and a clip's message move `tasks` and
   `conversation/<task>` on the feed and the socket, as the Mac's own do.
+- A task's `queued` is how many messages wait in its queue; its Send now sends them, as many as fit
+  five images.
 
 **WebSocket** (`GET events`, plain `ws://`). From the Mac, one JSON text message each:
 
@@ -848,7 +875,8 @@ GET changes?since=3&wait=20000
 
 From the device: `{"op":"input","id":1,"pane":3,"text":"ls\r"}`,
 `{"op":"answer","id":2,"task":1,"ticket":7,"run":2,"answers":[[0]]}`,
-`{"op":"message","id":3,"task":1,"text":"go on"}` and `{"op":"task","id":4,"text":"fix it","repo":"app"}`,
+`{"op":"message","id":3,"task":1,"text":"go on"}`, `{"op":"send","id":5,"task":1}` (its queue's Send now) and
+`{"op":"task","id":4,"text":"fix it","repo":"app"}`,
 each answered by a `reply` with its `id`, as the POSTs are. A device's message is 64 KB at most;
 a clip goes by `POST voice` only. Opened with `since` and `epoch` (a snapshot's), its first
 `changes` comes at once with the topics changed since; another epoch or a `since` ahead is a
@@ -875,4 +903,4 @@ clip's words from `OTTOSPACE_VOICE_FIXTURE`). The real recogniser by hand:
 `say -o /tmp/s.wav --file-format=WAVE --data-format=LEI16@16000 "rebase it on main"`, then
 `OTTOSPACE_VOICE_CLIP=/tmp/s.wav cargo test -p ottospace --bin ottospace voice::tests::a_real -- --ignored --nocapture`.
 `ottospace-remote-client <url>` reads every route and listens on the socket
-(`cargo run -p ottospace-remote --bin ottospace-remote-client -- <url> [get|answer|input|message|task|voice|events]`).
+(`cargo run -p ottospace-remote --bin ottospace-remote-client -- <url> [get|answer|input|message|send|task|voice|events]`).

@@ -131,7 +131,8 @@ fn said(why: Refused) -> &'static str {
         Refused::Full => "its queue is full",
         Refused::Done => "the task is done",
         Refused::Unasked => "its agent asks nothing: only a device with control tells it what to do",
-        Refused::Stale | Refused::Invalid => "refused",
+        // Never a message's.
+        Refused::Stale | Refused::Invalid | Refused::NothingQueued | Refused::NotRunning | Refused::Asking => "refused",
     }
 }
 

@@ -9,6 +9,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Window};
@@ -51,6 +52,8 @@ struct Running {
     addrs: Vec<SocketAddr>,
     missing: bool,
     control: bool,
+    /// The say router's spare (`say::route`): killed with the listener.
+    spares: Arc<Mutex<ottospace_agents::spare::Spares>>,
 }
 
 /// The token's file: `<home>/remote/token`, the owner's alone.
@@ -233,7 +236,10 @@ impl Listener {
         let mut server = Server::start(config, calls, wake)?;
         let failed = server.rebind(&addrs);
         let missing = !failed.is_empty();
-        Ok((Running { server, calls: received, token, addrs, missing, control }, failed))
+        let spares =
+            ottospace_agents::spare::Spares::new(ottospace_agents::spare::DEADLINE, ottospace_agents::spare::WARMUP);
+        let spares = Arc::new(Mutex::new(spares));
+        Ok((Running { server, calls: received, token, addrs, missing, control, spares }, failed))
     }
 
     fn grants(&self) -> Grants {
@@ -326,6 +332,9 @@ fn refused(why: Refused) -> Reply {
         Refused::Unasked => {
             said(403, "its agent asks nothing: only a device with control tells it what to do (remote.control)")
         }
+        Refused::NothingQueued => said(409, "its queue is empty: nothing to send"),
+        Refused::NotRunning => said(409, "its agent does not run: a message starts it"),
+        Refused::Asking => said(409, "a question waits: answer it first"),
     }
 }
 
@@ -470,6 +479,26 @@ impl Workspace {
                 }
                 self.dispatch(Action::RemoteMessage { task, text }, Origin::Remote(grants), window, cx);
                 ok(json!({ "sent": true }))
+            }
+            Ask::QueueSend { task } => {
+                let count = match model.remote_queue_send_check(task, grants) {
+                    Ok(count) => count,
+                    Err(why) => return refused(why),
+                };
+                // Checked again as it is carried out (a tick may come first): what it did is the reply.
+                // Into the turn, or the turn stopped for it: it goes first once that ends.
+                let effects = self.dispatch(Action::RemoteQueueSend { task }, Origin::Remote(grants), window, cx);
+                let stopped = effects.iter().any(|effect| matches!(effect, Effect::AgentInterrupt { .. }));
+                let sent = effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::AgentSend { .. } | Effect::AgentSendWith { .. }));
+                match sent || stopped {
+                    true => ok(json!({ "sent": true, "count": count, "stopped": stopped })),
+                    false => match self.model.remote_queue_send_check(task, grants) {
+                        Err(why) => refused(why),
+                        Ok(_) => said(409, "not sent: send it again"),
+                    },
+                }
             }
             // Answered as the reader's call comes back (`remote_file`).
             Ask::NewTask { .. } => said(500, "a new task is filed by `remote_file`"),

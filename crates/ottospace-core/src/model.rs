@@ -2310,6 +2310,13 @@ pub enum Action {
         task: TaskId,
         text: String,
     },
+    /// A remote device's Send now on task `task`'s queue, as the queue's own (`QueueSendAll`) on
+    /// the Mac: its front as one message now, a held one too, into the running turn where its
+    /// runner takes that, else the turn stopped and it goes first. The view stays as it is. Only a
+    /// device with `answer`; to an agent that asks nothing, `control` too (`remote::Refused::Unasked`).
+    RemoteQueueSend {
+        task: TaskId,
+    },
     /// A remote device's new task from `line`, as the new-task box files and starts one (a long
     /// first line cut into the title, the rest asked whole), in no worktree and with the view
     /// left alone. `known`: what the shell read for the line. Only a device with `start`.
@@ -3523,6 +3530,7 @@ impl Action {
             | Action::RemoteAnswer { .. }
             | Action::RemoteInput { .. }
             | Action::RemoteMessage { .. }
+            | Action::RemoteQueueSend { .. }
             | Action::RemoteTask { .. }
             | Action::RemoteCity { .. }
             | Action::QuickPill { .. } => false,
@@ -3775,6 +3783,7 @@ impl Action {
             Action::RemoteAnswer { .. }
             | Action::RemoteInput { .. }
             | Action::RemoteMessage { .. }
+            | Action::RemoteQueueSend { .. }
             | Action::RemoteTask { .. }
             | Action::RemoteCity { .. } => Some(Feature::Remote),
             Action::PaneTabNew | Action::PaneTabStep { .. } | Action::PaneTabAt { .. } => {
@@ -7546,6 +7555,7 @@ impl Model {
             Action::RemoteAnswer { .. }
             | Action::RemoteInput { .. }
             | Action::RemoteMessage { .. }
+            | Action::RemoteQueueSend { .. }
             | Action::RemoteTask { .. }
             | Action::RemoteCity { .. } => {}
             // An empty pane alone in its tab is the tab's empty state: ⌘D fills it, as a tab with
@@ -14496,6 +14506,7 @@ mod tests {
         Action::RemoteAnswer { .. },
         Action::RemoteInput { .. },
         Action::RemoteMessage { .. },
+        Action::RemoteQueueSend { .. },
         Action::RemoteTask { .. },
         Action::RemoteCity { .. },
         Action::TalkDenyNote,
@@ -15111,6 +15122,7 @@ mod tests {
             Action::RemoteAnswer { task: 1, ticket: 1, run: 1, answers: vec![vec![0]] },
             Action::RemoteInput { pane: 1, text: text() },
             Action::RemoteMessage { task: 1, text: text() },
+            Action::RemoteQueueSend { task: 1 },
             Action::RemoteTask { line: text(), known: Default::default() },
             Action::RemoteCity { task: 1 },
         ];

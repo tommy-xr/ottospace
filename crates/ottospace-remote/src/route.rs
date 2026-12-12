@@ -42,6 +42,8 @@ pub enum Route {
     Input { pane: u32 },
     /// `POST tasks/<id>/message` `{"text": "rebase it"}`: to its agent, as its composer sends.
     Message { task: u32 },
+    /// `POST tasks/<id>/queue/send`: its queue's Send now, as on the Mac. No body.
+    QueueSend { task: u32 },
     /// `POST tasks` `{"text": "fix the login", "repo": "app"}`: a new task, as the new-task box files it.
     NewTask,
     /// `GET status`: the status bar's counts, the cards waiting and the Mac's load.
@@ -101,6 +103,7 @@ pub fn route(method: &str, target: &str, token: &str) -> Result<Route, u16> {
         ["cards", task, "answer"] => (Route::Answer { task: id(task)? }, true),
         ["terminals", pane, "input"] => (Route::Input { pane: id(pane)? }, true),
         ["tasks", task, "message"] => (Route::Message { task: id(task)? }, true),
+        ["tasks", task, "queue", "send"] => (Route::QueueSend { task: id(task)? }, true),
         ["voice"] => {
             // Every `task` key, `=` or not: `?task`, `?task=x` and `?task=1&task=2` are no task.
             let tasks: Vec<&str> =
@@ -188,6 +191,7 @@ mod tests {
         assert_eq!(r("POST", "/v1/tok/cards/3/answer"), Ok(Route::Answer { task: 3 }));
         assert_eq!(r("POST", "/v1/tok/terminals/5/input"), Ok(Route::Input { pane: 5 }));
         assert_eq!(r("POST", "/v1/tok/tasks/3/message"), Ok(Route::Message { task: 3 }));
+        assert_eq!(r("POST", "/v1/tok/tasks/3/queue/send"), Ok(Route::QueueSend { task: 3 }));
         assert_eq!(r("POST", "/v1/tok/tasks"), Ok(Route::NewTask));
         assert_eq!(r("POST", "/v1/tok/voice"), Ok(Route::Voice { task: None }));
         assert_eq!(r("POST", "/v1/tok/voice?task=4"), Ok(Route::Voice { task: Some(4) }));
@@ -208,6 +212,9 @@ mod tests {
         assert_eq!(route("GET", "/v2/tok/tasks", "tok"), Err(404));
         assert_eq!(route("PUT", "/v1/tok/tasks", "tok"), Err(405));
         assert_eq!(route("GET", "/v1/tok/tasks/3/message", "tok"), Err(405));
+        assert_eq!(route("GET", "/v1/tok/tasks/3/queue/send", "tok"), Err(405));
+        assert_eq!(route("POST", "/v1/tok/tasks/3/queue", "tok"), Err(404));
+        assert_eq!(route("POST", "/v1/tok/tasks/x/queue/send", "tok"), Err(404));
         assert_eq!(route("GET", "/v1/tok/voice", "tok"), Err(405));
         assert_eq!(route("GET", "/v1/tok/say", "tok"), Err(405));
         // A `task` that is not exactly one id: never a new task.

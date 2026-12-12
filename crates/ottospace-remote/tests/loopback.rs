@@ -42,6 +42,8 @@ fn answer(shell: &mut Shell, ask: Ask) -> Reply {
         Ask::Input { pane: 5, .. } => Reply::Json(200, json!({ "typed": true })),
         Ask::Message { task: 1, .. } => Reply::Json(200, json!({ "sent": true })),
         Ask::Message { .. } => Reply::Json(404, json!({ "error": "not found" })),
+        Ask::QueueSend { task: 1 } => Reply::Json(200, json!({ "sent": true, "count": 2, "stopped": false })),
+        Ask::QueueSend { task: 3 } => Reply::Json(409, json!({ "error": "its queue is empty: nothing to send" })),
         Ask::NewTask { .. } => Reply::Json(200, json!({ "task": 2 })),
         // As the shell: the words beside its reply, a secret in them hidden by its gate.
         Ask::Say { text, .. } => match routed(&text) {
@@ -147,6 +149,30 @@ fn a_message_and_a_new_task_reach_the_shell() {
     let sent = shell.lock().unwrap().sent.clone();
     assert!(sent.contains(&Ask::Message { task: 1, text: "go on".into() }));
     assert!(sent.contains(&Ask::NewTask { text: "fix it".into(), repo: Some("app".into()) }));
+}
+
+#[test]
+fn a_queues_send_now_reaches_the_shell_on_its_path_and_the_socket() {
+    let (_server, client, shell) = start();
+    // No body: the path names it all.
+    assert_eq!(
+        client.post("tasks/1/queue/send", &json!({})).unwrap(),
+        (200, json!({ "sent": true, "count": 2, "stopped": false, "seq": 0, "epoch": "e1" }))
+    );
+    assert_eq!(client.post_bytes("tasks/1/queue/send", "application/json", b"").unwrap().0, 200);
+    let (status, body) = client.post("tasks/3/queue/send", &json!({})).unwrap();
+    assert_eq!((status, body["error"].as_str()), (409, Some("its queue is empty: nothing to send")));
+    assert_eq!(client.post("tasks/9/queue/send", &json!({})).unwrap().0, 404);
+    assert_eq!(client.get("tasks/1/queue/send").unwrap().0, 405);
+    let mut events = client.events("").unwrap();
+    next_of(&mut events, "hello");
+    events.send(&json!({ "op": "send", "id": 6, "task": 1 })).unwrap();
+    let reply = next_of(&mut events, "reply");
+    assert_eq!((&reply["id"], &reply["status"], &reply["body"]["count"]), (&json!(6), &json!(200), &json!(2)));
+    let sent = shell.lock().unwrap().sent.clone();
+    let sends: Vec<&Ask> = sent.iter().filter(|ask| matches!(ask, Ask::QueueSend { .. })).collect();
+    let tasks = [1, 1, 3, 9, 1].map(|task| Ask::QueueSend { task });
+    assert_eq!(sends, tasks.iter().collect::<Vec<_>>());
 }
 
 #[test]
