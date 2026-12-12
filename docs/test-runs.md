@@ -94,7 +94,8 @@ long. The rules every test follows are in [AGENTS.md](../AGENTS.md), "Tests". On
 - `OTTOSPACE_SAY=<program>` (read only under `OTTOSPACE_E2E`) stands for the router of a remote
   device's `POST say`: given the fenced words, context and candidates on its stdin
   (`Model::remote_say_input`), it prints one decision's line of JSON. A test run that names none
-  routes nothing: never the user's `claude`. `OTTOSPACE_SAY_WARM=<program>` stands for the router
+  routes nothing: never the user's `claude`, unless `OTTOSPACE_VOICE_REAL=1` asks for it, as for
+  the recogniser. `OTTOSPACE_SAY_WARM=<program>` stands for the router
   kept between says: each line it reads (a say, as JSON) it answers with a
   `{"type":"result","result":"<the decision>"}` line; `OTTOSPACE_BRIEFER_MODEL` names the dispatcher's model. With none, a test run keeps no router.
 - `OTTOSPACE_LISTEN_FIXTURE=<file.jsonl>` (read only under `OTTOSPACE_E2E`) is a transcript's sound:

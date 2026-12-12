@@ -2,7 +2,9 @@
 //! (`Model::remote_say_input`), the router (the dispatcher's `claude -p`: under the user's rules for
 //! a device as strong as the user, else with no tools; `ottospace_agents::say`) answers off the main thread, and the core checks its decision
 //! (`remote_say_decide`). The transport then carries it out as the device's own request. In a test
-//! run, the stand-in `OTTOSPACE_SAY` names answers, or none. Neither words nor answer are logged.
+//! run, the stand-in `OTTOSPACE_SAY` names answers, or none, unless `OTTOSPACE_VOICE_REAL` asks
+//! for the real one (a private instance a person talks to from a headset). Neither words nor
+//! answer are logged.
 //!
 //! A say with no tools goes to one process kept between says (`Kept`), the
 //! dispatcher's model with no tools; one with tools starts its own, to keep its job. Each say a line in,
@@ -86,7 +88,9 @@ impl Kept {
     /// Run by the dispatcher `by` (`Model::dispatcher`), as a say's router started for it is.
     fn start(key: &str, by: &OneShot) -> Result<Kept, String> {
         let unwanted = UNWANTED.load(SeqCst);
-        let (command, folder) = if std::env::var_os("OTTOSPACE_E2E").is_some() {
+        let (command, folder) = if std::env::var_os("OTTOSPACE_E2E").is_some()
+            && std::env::var_os("OTTOSPACE_VOICE_REAL").is_none()
+        {
             let stand_in = std::env::var("OTTOSPACE_SAY_WARM").map_err(|_| "no kept router in a test run")?;
             (crate::task_names::stand_in_for(stand_in, by), None)
         } else {
@@ -240,7 +244,7 @@ fn route(
     tools: bool,
 ) -> Result<(String, Option<Job>), String> {
     let by = by?;
-    if std::env::var_os("OTTOSPACE_E2E").is_some() {
+    if std::env::var_os("OTTOSPACE_E2E").is_some() && std::env::var_os("OTTOSPACE_VOICE_REAL").is_none() {
         let stand_in = std::env::var("OTTOSPACE_SAY").map_err(|_| "no router in a test run")?;
         let command = crate::task_names::stand_in_for(stand_in, &by);
         return if tools { stand_in_answer(command, input) } else { answer(command, input).map(|out| (out, None)) };
