@@ -34,8 +34,8 @@ impl Spares {
     }
 
     /// `input` answered by the spare, if it runs and `start` would start it the same way now (its
-    /// `key`, the arguments), within the deadline (and what is left of its warmup); else, or if it fails, by `cold`. Then the next
-    /// spare is started from `start`: `(key, command)`, `None` for none.
+    /// `key`, the arguments), within the deadline and what is left of its warmup; else, or if it
+    /// fails, by `cold`. Then the next spare is started from `start`: `(key, command)`, `None` for none.
     pub fn ask(
         &mut self,
         start: impl FnOnce() -> Option<(Vec<String>, Command)>,
@@ -46,24 +46,30 @@ impl Spares {
         let same = |spare: &Spare| next.as_ref().is_some_and(|(key, _)| *key == spare.key);
         // One started under other settings, or ended, is dropped: killed.
         let warm = match self.spare.take() {
-            Some(mut spare) if same(&spare) => {
+            Some(spare) if same(&spare) && spare.running() => {
                 let deadline = self.deadline + self.warmup.saturating_sub(spare.born.elapsed());
-                spare.running().then(|| spare.ask(input, deadline).ok()).flatten()
+                Some(spare.ask(input, deadline))
             }
             _ => None,
         };
-        let answer = warm.map_or_else(cold, Ok);
-        // After the answer, not before: two CLIs starting at once would slow this one's.
-        self.spare = next.and_then(|(key, command)| Spare::start(command, key));
+        let failed = matches!(warm, Some(Err(_)));
+        let answer = match warm {
+            Some(Ok(answer)) => Ok(answer),
+            _ => cold(),
+        };
+        // After the answer, not before: two CLIs starting at once would slow this one's. None after
+        // a failure: a CLI whose spare always hangs costs every other request its deadline, not each.
+        if !failed {
+            self.spare = next.and_then(|(key, command)| Spare::start(command, key));
+        }
         answer
     }
 }
 
 /// A started `claude -p` waiting for its prompt, in a session (and process group) of its own.
 struct Spare {
+    /// Never reaped before its group is killed (`drop`): its id names that group until then.
     child: Child,
-    /// True once reaped: its id may then name another group, so nothing is killed.
-    reaped: bool,
     key: Vec<String>,
     lines: Receiver<String>,
     born: Instant,
@@ -90,18 +96,18 @@ impl Spare {
                 }
             }
         });
-        Some(Spare { child, reaped: false, key, lines, born: Instant::now() })
+        Some(Spare { child, key, lines, born: Instant::now() })
     }
 
-    fn running(&mut self) -> bool {
-        match self.child.try_wait() {
-            Ok(None) => true,
-            Ok(Some(_)) => {
-                self.reaped = true;
-                false
-            }
-            Err(_) => false,
-        }
+    /// Not exited, looked at without reaping it.
+    fn running(&self) -> bool {
+        let Ok(pid) = libc::id_t::try_from(self.child.id()) else { return false };
+        // SAFETY: `info` is a zeroed `siginfo_t` that `waitid` writes into; `WNOWAIT` leaves the
+        // child unreaped, `WNOHANG` returns at once (`info` left zeroed while it runs).
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let waited =
+            unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+        waited == 0 && info.si_signo == 0
     }
 
     /// `input` as its one prompt: the result's text within `deadline`. Its stdin then closes.
@@ -126,9 +132,8 @@ impl Spare {
 
 impl Drop for Spare {
     fn drop(&mut self) {
-        if !self.reaped
-            && let Ok(group) = i32::try_from(self.child.id())
-        {
+        // Its group first, then reaped: what it left behind goes too.
+        if let Ok(group) = i32::try_from(self.child.id()) {
             // SAFETY: `killpg` takes plain integers and touches no memory of ours.
             unsafe { libc::killpg(group, libc::SIGKILL) };
         }
@@ -211,6 +216,7 @@ printf '{"type":"system","subtype":"init"}\n{"type":"result","is_error":false,"r
         assert_ne!(first, second);
         assert_eq!(spares.ask(start, "hi", cold), Ok(second), "the next one answers the next");
         assert_eq!(colds.get(), 1);
+        drop(spares);
         let _ = std::fs::remove_file(log);
     }
 
@@ -234,6 +240,8 @@ printf '{"type":"system","subtype":"init"}\n{"type":"result","is_error":false,"r
         assert_eq!(spares.ask(with("sonnet", failing), "hi", cold), Ok("cold".into()), "it had ended");
         started(&log, 3);
         assert_eq!(spares.ask(with("sonnet", ANSWERS), "hi", cold), Ok("cold".into()), "it said it failed");
+        assert!(spares.spare.is_none(), "after a failure, none started in its place");
+        drop(spares);
         let _ = std::fs::remove_file(log);
     }
 
@@ -248,6 +256,7 @@ printf '{"type":"system","subtype":"init"}\n{"type":"result","is_error":false,"r
         assert_eq!(spares.ask(wedged, "hi", || Ok("cold".into())), Ok("cold".into()));
         assert!(at.elapsed() < Duration::from_secs(2), "its deadline, then the cold call");
         assert!(gone(&pid));
+        assert!(spares.spare.is_none(), "after a failure, none started in its place");
         let _ = std::fs::remove_file(log);
     }
 
@@ -261,6 +270,7 @@ printf '{"type":"system","subtype":"init"}\n{"type":"result","is_error":false,"r
         spares.ask(start, "hi", || Ok("cold".into())).unwrap();
         let pid = started(&log, 1)[0].clone();
         assert_eq!(spares.ask(start, "hi", || Ok("cold".into())), Ok(pid));
+        drop(spares);
         let _ = std::fs::remove_file(log);
     }
 
@@ -272,6 +282,24 @@ printf '{"type":"system","subtype":"init"}\n{"type":"result","is_error":false,"r
         let script = "echo $$ >> \"$0\"; sleep 100 & echo $! >> \"$0\"; wait";
         spares.ask(|| Some((vec![], sh(script, &log))), "hi", || Ok("cold".into())).unwrap();
         let pids = started(&log, 2);
+        drop(spares);
+        assert!(pids.iter().all(|pid| gone(pid)), "{pids:?}");
+        let _ = std::fs::remove_file(log);
+    }
+
+    #[test]
+    fn a_spare_that_ended_leaves_no_process() {
+        let log = log("ended");
+        let mut spares = Spares::new(Duration::from_secs(5), Duration::ZERO);
+        // It exits, a process it started living on in its group.
+        let script = "echo $$ >> \"$0\"; sleep 100 & echo $! >> \"$0\"; exit 0";
+        let start = || Some((vec![], sh(script, &log)));
+        spares.ask(start, "hi", || Ok("cold".into())).unwrap();
+        let pids = started(&log, 2);
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(spares.ask(start, "hi", || Ok("cold".into())), Ok("cold".into()), "not asked");
+        assert!(pids.iter().all(|pid| gone(pid)), "{pids:?}");
+        let pids = started(&log, 4);
         drop(spares);
         assert!(pids.iter().all(|pid| gone(pid)), "{pids:?}");
         let _ = std::fs::remove_file(log);

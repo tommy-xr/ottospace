@@ -14,7 +14,8 @@ use crate::dictate_card::{answer, no_tools_command, no_tools_run};
 
 const NAME: &str = "ottospace-secretary";
 
-/// One call at a time: a crowd of clips starts no crowd of CLIs.
+/// One call at a time, across listeners too (a restarted one has its own spare): a crowd of clips
+/// starts no crowd of CLIs.
 static ONE: Mutex<()> = Mutex::new(());
 
 pub(crate) fn secretary() -> Secretary {

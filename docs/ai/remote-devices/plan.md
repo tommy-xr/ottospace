@@ -757,8 +757,9 @@ next once answered; one prompt per process, so nothing carries over. Measured: t
 to 2.2 s with a spare, against 3.3 to 6.6 s cold; a `say` within a second or two of the last finds
 its spare still starting, about as slow as cold. A spare is not used if `summarize.model` changed
 or it ended; one that has not answered in 10 s (plus what is left of its first 5 s) is killed and
-a cold call answers. It is killed with the listener; if ottospace dies first, its stdin closes and
-it exits. Tests use a fake program (`spare`'s), never `claude`.
+a cold call answers, so a wedged spare costs up to 15 s before the cold call's 30. After a spare
+fails, the next request is cold (none is started in its place). It is killed with the listener;
+if ottospace dies first, its stdin closes and it exits. Tests use a fake program (`spare`'s), never `claude`.
 
 **Risk.** The model reads the tasks' titles and conversations, which carry agents' and tools'
 words: text there can steer which task a message goes to, what it says, or which option an
