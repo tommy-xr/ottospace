@@ -7,6 +7,7 @@
 //! ottospace-remote-client <url> answer <task> <ticket> <run> '[[0],[1]]'
 //! ottospace-remote-client <url> input <pane> 'ls\r'     `\r`, `\n`, `\t`, `\e`, `\xNN` as bytes
 //! ottospace-remote-client <url> message <task> 'go on'  to the task's agent
+//! ottospace-remote-client <url> send <task>             its queue now, as one message (Send now)
 //! ottospace-remote-client <url> task 'fix it' [repo]     a new task
 //! ottospace-remote-client <url> voice <clip.wav> [task]  its words to the task, or a new task
 //! ottospace-remote-client <url> events [seconds]        the socket's messages, one a line
@@ -22,7 +23,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(url) = args.first() else {
         eprintln!(
-            "usage: ottospace-remote-client <http://host:port/v1/token> [all|get|answer|input|message|task|voice|events] ..."
+            "usage: ottospace-remote-client <http://host:port/v1/token> [all|get|answer|input|message|send|task|voice|events] ..."
         );
         return ExitCode::from(2);
     };
@@ -42,6 +43,7 @@ fn main() -> ExitCode {
             print_reply(client.post(&format!("terminals/{pane}/input"), &json!({ "text": unescape(text) })))
         }
         ["message", task, text] => print_reply(client.post(&format!("tasks/{task}/message"), &json!({ "text": text }))),
+        ["send", task] => print_reply(client.post(&format!("tasks/{task}/queue/send"), &json!({}))),
         ["task", text] => print_reply(client.post("tasks", &json!({ "text": text }))),
         ["task", text, repo] => print_reply(client.post("tasks", &json!({ "text": text, "repo": repo }))),
         ["voice", file] => voice(&client, file, None),
