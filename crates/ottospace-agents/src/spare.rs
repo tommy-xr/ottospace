@@ -101,12 +101,12 @@ impl Spare {
 
     /// Not exited, looked at without reaping it.
     fn running(&self) -> bool {
-        let Ok(pid) = libc::id_t::try_from(self.child.id()) else { return false };
         // SAFETY: `info` is a zeroed `siginfo_t` that `waitid` writes into; `WNOWAIT` leaves the
         // child unreaped, `WNOHANG` returns at once (`info` left zeroed while it runs).
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        let waited =
-            unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+        let waited = unsafe {
+            libc::waitid(libc::P_PID, self.child.id(), &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT)
+        };
         waited == 0 && info.si_signo == 0
     }
 
