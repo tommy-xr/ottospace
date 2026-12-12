@@ -84,6 +84,17 @@ fn translate(words: &str, folder: &str, shell: &str) -> Result<String, String> {
 /// Also the summarizer's (`task_names`).
 pub(crate) fn no_tools_answer(argv: ottospace_agents::Argv, input: &str, name: &str) -> Result<String, String> {
     let (script, args, path) = crate::talk::shell_run(argv.program, &argv.args, None)?;
+    answer(no_tools_command(script, args, path, name)?, input)
+}
+
+/// What `no_tools_answer` runs, its login shell's script and arguments made: also the router's
+/// (`remote::say`).
+pub(crate) fn no_tools_command(
+    script: &str,
+    args: Vec<String>,
+    path: Option<(&str, String)>,
+    name: &str,
+) -> Result<Command, String> {
     // As an agent runs: the user's login shell finds `claude`; the arguments are positional. From
     // an empty folder of its own (`name`), never a pane's: no repository's `.claude` (its hooks) or
     // `CLAUDE.md` loads.
@@ -91,7 +102,7 @@ pub(crate) fn no_tools_answer(argv: ottospace_agents::Argv, input: &str, name: &
     std::fs::create_dir_all(&empty).map_err(|why| format!("{name}'s folder: {why}"))?;
     let mut command = Command::new(crate::terminal::login_shell());
     command.args(["-lic", script, name]).args(&args).envs(path).current_dir(empty);
-    answer(command, input)
+    Ok(command)
 }
 
 /// The badge's colour and word.
