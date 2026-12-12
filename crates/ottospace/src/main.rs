@@ -10179,7 +10179,9 @@ Open the conversation (⌘⇧R)"
         let pending = self.model.viewer_pending().or_else(|| self.model.explorer_pending());
         // What the middle keeps whole (the hint is cut): the room left is the segments'.
         let listening = self.dictate_status_text();
-        let kept = [back.as_deref(), clip.as_deref(), pending.as_deref(), listening.as_deref()];
+        // `OTTOSPACE_BUILD_MARK` at compile time: a label after the mode, to tell that build apart.
+        let build_mark = option_env!("OTTOSPACE_BUILD_MARK").filter(|mark| !mark.is_empty());
+        let kept = [build_mark, back.as_deref(), clip.as_deref(), pending.as_deref(), listening.as_deref()];
         // The mode's slot, at the far left: as wide as the longest word, so nothing moves when a mode comes or goes.
         let widest = MODE_WORDS.iter().chain([&mode, &RESTING_MODE]).map(|word| status_bar::width(window, word));
         let slot = widest.fold(0., f32::max) + 2. * theme::SPACE_2;
@@ -10215,6 +10217,7 @@ Open the conversation (⌘⇧R)"
                     }
                 }),
             )
+            .children(build_mark.map(|text| div().flex_none().child(text)))
             // Where you are: the focused pane's folder and branch, or its app.
             .children(segments.place)
             // The middle: what the mode says, and short messages. Its hover names the build.
