@@ -22,7 +22,9 @@ main() {
   if [ "${1:-}" = "--install" ]; then install "$built"; return; fi
 
   [ "$branch" != main ] || die "on main: check out the fork branch"
-  [ ! -d .git/rebase-merge ] && [ ! -d .git/rebase-apply ] || die "a rebase is in progress: finish it first"
+  if [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; then
+    die "a rebase is in progress: finish it first"
+  fi
   [ -z "$(git status --porcelain --untracked-files=no)" ] || die "uncommitted changes: commit them first"
 
   git fetch upstream
