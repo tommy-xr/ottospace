@@ -1,0 +1,80 @@
+#!/bin/bash
+# Bring this fork branch up to date with upstream and install it:
+# fetch, rebase on upstream/main, test, build "ottospace remote-dev.app", install.
+#
+#   scripts/update-fork            all of it
+#   scripts/update-fork --check    fetch and say how far behind; change nothing
+#   scripts/update-fork --install  only install the app already built
+#
+# A conflict stops it mid-rebase: resolve, `git rebase --continue`, run it again.
+# Nothing is pushed. The branch as it was is kept as backup/<branch>-<time>.
+set -euo pipefail
+
+name="ottospace remote-dev.app"
+bundle_id="com.bryan-uipath.ottospace.remote-dev"
+dest="$HOME/Applications/$name"
+
+main() {
+  cd "$(dirname "$0")/.."
+  local built="target/web/$name"
+  local branch; branch=$(git symbolic-ref --short HEAD)
+
+  if [ "${1:-}" = "--install" ]; then install "$built"; return; fi
+
+  [ "$branch" != main ] || die "on main: check out the fork branch"
+  [ ! -d .git/rebase-merge ] && [ ! -d .git/rebase-apply ] || die "a rebase is in progress: finish it first"
+  [ -z "$(git status --porcelain --untracked-files=no)" ] || die "uncommitted changes: commit them first"
+
+  git fetch upstream
+  local behind; behind=$(git rev-list --count HEAD..upstream/main)
+  echo "$branch: $behind behind upstream/main, $(git rev-list --count upstream/main..HEAD) of its own"
+  if [ "${1:-}" = "--check" ]; then return; fi
+
+  local head; head=$(git rev-parse --short=7 HEAD)
+  if [ "$behind" = 0 ] && [ "$(cat target/web/.fork-built 2>/dev/null)" = "$head" ]; then
+    echo "up to date, and $head is built"
+    install "$built"; return
+  fi
+
+  # The build needs room; a full disk mid-build leaves a broken target dir.
+  local free; free=$(df -g . | awk 'NR==2 {print $4}')
+  [ "$free" -ge 8 ] || die "only ${free} GB free: the build needs about 8"
+
+  if [ "$behind" != 0 ]; then
+    git branch "backup/$branch-$(date +%Y%m%d-%H%M%S)"
+    git rebase upstream/main || die "conflict: resolve it, git rebase --continue, then run this again"
+  fi
+
+  cargo test --locked -p ottospace-core -p ottospace-agents -p ottospace-remote
+  cargo test --locked -p ottospace --bins
+
+  head=$(git rev-parse --short=7 HEAD)
+  OTTOSPACE_BUILD_MARK="remote-dev $head" scripts/web-bundle --release
+  rm -rf "$built"
+  mv target/web/ottospace.app "$built"
+  # Its own bundle id, so it stands beside an installed upstream app.
+  plutil -replace CFBundleIdentifier -string "$bundle_id" "$built/Contents/Info.plist"
+  codesign --force --sign - "$built"
+  codesign --verify --deep --strict "$built"
+  echo "$head" > target/web/.fork-built
+  echo "built $built ($head)"
+
+  install "$built"
+}
+
+# Copies the built app into ~/Applications, unless it is running: quitting it
+# ends the sessions it hosts, so that is left to the user.
+install() {
+  [ -d "$1" ] || die "no built app at $1"
+  if pgrep -f "$dest/Contents/MacOS/ottospace" > /dev/null; then
+    echo "$name is running: quit it, then run: scripts/update-fork --install"
+    return
+  fi
+  rm -rf "$dest"
+  ditto "$1" "$dest"
+  echo "installed $dest"
+}
+
+die() { echo "update-fork: $*" >&2; exit 1; }
+
+main "$@"
