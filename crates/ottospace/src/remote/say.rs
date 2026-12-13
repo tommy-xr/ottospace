@@ -37,7 +37,12 @@ impl Drop for Routing {
 
 /// The router's raw answer to `input`, from the secretary `by`: the spare's, else a cold call's
 /// while the device still waits (`gives_up`). Waits: off the main thread.
-fn route(input: &str, by: Result<OneShot, String>, spares: &Mutex<Spares>, gives_up: Instant) -> Result<String, String> {
+fn route(
+    input: &str,
+    by: Result<OneShot, String>,
+    spares: &Mutex<Spares>,
+    gives_up: Instant,
+) -> Result<String, String> {
     let by = by?;
     if std::env::var_os("OTTOSPACE_E2E").is_some() && std::env::var_os("OTTOSPACE_VOICE_REAL").is_none() {
         let stand_in = std::env::var("OTTOSPACE_SAY").map_err(|_| "no router in a test run")?;
