@@ -14,7 +14,7 @@ user_path="${PATH:-}"
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 
-repo="bryan-uipath/ottospace"
+repo="tommy-xr/ottospace"
 # Asset names and the main tag must match scripts/package.sh and .github/workflows/build.yml.
 target="aarch64-apple-darwin"
 tarball="ottospace-$target.tar.gz"
@@ -27,7 +27,7 @@ webzip="ottospace-$target-web.app.zip"
 marker="# ottospace-installer"
 # Bump on every change to this file: an install replaces an older installed osi with the one
 # its build carries, never with an older or equal one.
-OSI_VERSION=6
+OSI_VERSION=7
 
 tmp=""
 bg=""
