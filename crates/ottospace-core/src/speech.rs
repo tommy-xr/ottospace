@@ -106,6 +106,15 @@ pub fn engine(speech: Option<&Speech>, features: &Features) -> Engine {
     if asked == Engine::Whisper && features.on(Feature::Whisper) { Engine::Whisper } else { Engine::Apple }
 }
 
+/// The Whisper model a remote device's clip is heard with: the one `engine` and `whisper_model`
+/// choose, only when it is `present` already; else None, Apple's. A clip never downloads one.
+pub fn clip_model(speech: Option<&Speech>, features: &Features, present: impl Fn(Model) -> bool) -> Option<Model> {
+    (engine(speech, features) == Engine::Whisper)
+        .then(|| whisper_model(speech).ok())
+        .flatten()
+        .filter(|model| present(*model))
+}
+
 /// The Whisper model the settings name, or the default.
 pub fn whisper_model(speech: Option<&Speech>) -> Result<Model, String> {
     let name = speech.and_then(|speech| speech.whisper_model.as_deref()).unwrap_or(DEFAULT_MODEL);
@@ -118,6 +127,18 @@ pub fn whisper_model(speech: Option<&Speech>) -> Result<Model, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clip_is_whispers_only_when_chosen_and_its_model_is_here() {
+        let on = Features::all();
+        let whisper = asks(Engine::Whisper);
+        assert_eq!(clip_model(Some(&whisper), &on, |_| true), whisper_model(None).ok());
+        assert_eq!(clip_model(Some(&whisper), &on, |_| false), None, "absent: Apple's");
+        assert_eq!(clip_model(None, &on, |_| true), None, "default: Apple's");
+        assert_eq!(clip_model(Some(&whisper), &on.with(Feature::Whisper, false), |_| true), None, "flag off");
+        let unknown = Speech { engine: Some(Engine::Whisper), whisper_model: Some("nope".into()) };
+        assert_eq!(clip_model(Some(&unknown), &on, |_| true), None, "no such model");
+    }
 
     fn asks(engine: Engine) -> Speech {
         Speech { engine: Some(engine), whisper_model: None }
