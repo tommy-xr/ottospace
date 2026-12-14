@@ -69,13 +69,13 @@ main() {
   install "$built"
 }
 
-# Pushes only a branch that is on upstream/main and was tested and built.
+# Pushes only the tested build. Upstream may have moved on since: the next run picks that up.
 push() {
   git fetch origin
   git fetch upstream
   local head; head=$(git rev-parse --short=7 HEAD)
-  git merge-base --is-ancestor upstream/main HEAD || die "behind upstream/main: run scripts/update-fork first"
   [ "$(cat target/web/.fork-built 2>/dev/null)" = "$head" ] || die "$head is not the tested build: run scripts/update-fork first"
+  echo "pushing $head, $(git rev-list --count HEAD..upstream/main) behind upstream/main"
   git push --force-with-lease origin "$fork:$fork"
 }
 
