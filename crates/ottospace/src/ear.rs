@@ -17,14 +17,10 @@ pub(crate) enum Ear {
 impl Ear {
     /// The one the settings and the flags choose now.
     pub(crate) fn chosen(features: &Features) -> Result<Ear, String> {
-        Ear::of(crate::config::live().speech.as_ref(), features)
-    }
-
-    /// The one `speech` and `features` choose.
-    pub(crate) fn of(speech: Option<&speech::Speech>, features: &Features) -> Result<Ear, String> {
-        match speech::engine(speech, features) {
+        let settings = crate::config::live();
+        match speech::engine(settings.speech.as_ref(), features) {
             Engine::Apple => Ok(Ear::Apple),
-            Engine::Whisper => speech::whisper_model(speech).map(Ear::Whisper),
+            Engine::Whisper => speech::whisper_model(settings.speech.as_ref()).map(Ear::Whisper),
         }
     }
 }

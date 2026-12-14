@@ -16,15 +16,10 @@ pub fn startup() -> Features {
     of(&config::get().settings)
 }
 
-/// The features on as the settings read last say: for a thread that cannot ask the model.
-pub(crate) fn live() -> Features {
-    of(&config::live())
-}
-
 /// The features on as `settings` say, or in a test run as `OTTOSPACE_FEATURES` lists them
 /// (`routines,ax_mode`), which no other run reads, and which wins over the file. A test run
 /// that names none has only those its file turns on: a preview flag is off there too.
-fn of(settings: &Settings) -> Features {
+pub(crate) fn of(settings: &Settings) -> Features {
     match listed().map(|list| Features::parse_list(&list)) {
         Some(Ok(features)) => features,
         // A test that names a flag no feature has must not pass for one with every flag off.
