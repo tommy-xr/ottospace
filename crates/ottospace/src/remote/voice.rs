@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use ottospace_core::speech;
 use ottospace_mac::speech::Heard;
 use ottospace_remote::server::Transcribe;
 use ottospace_remote::wav;
@@ -42,7 +43,13 @@ pub(crate) fn heard(samples: &[i16], stop: &AtomicBool) -> Result<String, String
     if stop.load(Ordering::SeqCst) {
         return Err(STOPPED.into());
     }
-    let ear = clip_ear(Ear::chosen(&crate::features::live()), |model| crate::whisper::files(model).present());
+    // The settings as last read: a flag just turned may not count until the file is read again.
+    let settings = crate::config::live();
+    let features = crate::features::of(&settings);
+    let ear = match speech::clip_model(settings.speech.as_ref(), &features, |model| crate::whisper::files(model).present()) {
+        Some(model) => Ear::Whisper(model),
+        None => Ear::Apple,
+    };
     if ear == Ear::Apple {
         crate::dictate_live::model_in(stop, ear)?;
     }
@@ -72,46 +79,8 @@ pub(crate) fn heard(samples: &[i16], stop: &AtomicBool) -> Result<String, String
     Ok(words.join(" "))
 }
 
-/// The recogniser for a clip: Whisper's when the settings choose it and its model is here, else
-/// Apple's. A device's clip never downloads a Whisper model.
-fn clip_ear(chosen: Result<Ear, String>, present: impl Fn(ottospace_core::speech::Model) -> bool) -> Ear {
-    match chosen {
-        Ok(Ear::Whisper(model)) if present(model) => Ear::Whisper(model),
-        _ => Ear::Apple,
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use ottospace_core::features::{Feature, Features};
-    use ottospace_core::speech::{Engine, Speech};
-
-    fn chosen(speech: Option<Speech>, whisper_on: bool) -> Result<Ear, String> {
-        Ear::of(speech.as_ref(), &Features::all().with(Feature::Whisper, whisper_on))
-    }
-
-    fn whisper() -> Option<Speech> {
-        Some(Speech { engine: Some(Engine::Whisper), whisper_model: None })
-    }
-
-    #[test]
-    fn a_clip_is_whispers_when_chosen_and_its_model_is_here() {
-        assert!(matches!(clip_ear(chosen(whisper(), true), |_| true), Ear::Whisper(_)));
-    }
-
-    #[test]
-    fn a_clip_is_apples_when_whispers_model_is_absent() {
-        assert_eq!(clip_ear(chosen(whisper(), true), |_| false), Ear::Apple);
-    }
-
-    #[test]
-    fn a_clip_is_apples_by_default_and_with_the_flag_off() {
-        assert_eq!(clip_ear(chosen(None, true), |_| true), Ear::Apple);
-        assert_eq!(clip_ear(chosen(whisper(), false), |_| true), Ear::Apple);
-        assert_eq!(clip_ear(Err("not a model".into()), |_| true), Ear::Apple);
-    }
-
     /// A real spoken clip through the chosen recogniser, and how long it took: by hand, on a Mac with
     /// the model in. `say -o /tmp/s.wav --data-format=LEI16@16000 "rebase it on main"`, then
     /// `OTTOSPACE_VOICE_CLIP=/tmp/s.wav cargo test -p ottospace --bin ottospace voice::tests::a_real -- --ignored --nocapture`.
