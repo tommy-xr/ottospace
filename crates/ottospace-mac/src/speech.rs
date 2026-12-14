@@ -10,7 +10,7 @@ type Callback = extern "C" fn(*mut c_void, i32, *const c_char, u64, u64, bool);
 type Done = extern "C" fn(*mut c_void, bool, *const c_char);
 
 unsafe extern "C" {
-    fn ottospace_listen_status(locale: *const c_char) -> i32;
+    fn ottospace_listen_status(locale: *const c_char, reserved: *mut c_char, len: isize) -> i32;
     fn ottospace_listen_install(locale: *const c_char, done: Done, context: *mut c_void);
     fn ottospace_listen_new(
         locale: *const c_char,
@@ -58,15 +58,25 @@ fn ptr(locale: &Option<CString>) -> *const c_char {
 
 /// Asks the system, and waits: call it off the main thread.
 pub fn status(locale: Option<&str>) -> Status {
+    status_reserved(locale).0
+}
+
+/// `status`, and how the language's reservation went before it was asked: `new`, `held`, or the
+/// error's domain and code (`NSCocoaErrorDomain 4099`); None when it was not tried. For the event log.
+pub fn status_reserved(locale: Option<&str>) -> (Status, Option<String>) {
     let locale = c_locale(locale);
-    match unsafe { ottospace_listen_status(ptr(&locale)) } {
+    let mut reserved = [0 as c_char; 128];
+    let code = unsafe { ottospace_listen_status(ptr(&locale), reserved.as_mut_ptr(), reserved.len() as isize) };
+    let status = match code {
         1 => Status::NotInstalled,
         2 => Status::Installed,
         3 => Status::Downloading,
         4 => Status::Unsupported,
         5 => Status::Unavailable,
         _ => Status::Absent,
-    }
+    };
+    let reserved = unsafe { CStr::from_ptr(reserved.as_ptr()) }.to_string_lossy().into_owned();
+    (status, (!reserved.is_empty()).then_some(reserved))
 }
 
 /// Asks the system to download and install the model; `done` on another thread, when it is in or why not.
