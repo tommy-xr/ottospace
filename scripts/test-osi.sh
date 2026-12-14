@@ -287,7 +287,7 @@ for n in $(seq 1 30); do subjects+=("Change $n"); done
 make_compare "$(commit c)" "$(commit d)" ahead 45 "${subjects[@]}"
 run "$osi" install --lite main
 check "more than 30: lists 30" [ "$(printf '%s\n' "$out" | grep -c '^  00000000 Change ')" = 30 ]
-check "and says how many more, with the compare page" says "  … and 15 more: https://github.com/bryan-uipath/ottospace/compare/cccccccccccc...dddddddddddd"
+check "and says how many more, with the compare page" says "  … and 15 more: https://github.com/tommy-xr/ottospace/compare/cccccccccccc...dddddddddddd"
 make_build "$main_dir" E "$(commit e)"
 long="$(printf 'x%.0s' $(seq 1 150))"
 make_compare "$(commit d)" "$(commit e)" ahead 2 \
@@ -300,7 +300,7 @@ check "a long subject is cut to 100 characters" says "  00000000 $(printf 'x%.0s
 make_build "$main_dir" F "$(commit f)"
 make_compare "$(commit e)" "$(commit f)" diverged 3
 run "$osi" install --lite main
-check "diverged: one line with the compare page" says "main diverged from the build installed before (3 new, 2 not on main): https://github.com/bryan-uipath/ottospace/compare/eeeeeeeeeeee...ffffffffffff"
+check "diverged: one line with the compare page" says "main diverged from the build installed before (3 new, 2 not on main): https://github.com/tommy-xr/ottospace/compare/eeeeeeeeeeee...ffffffffffff"
 printf 'not json' >"$work/compare/$(commit f)...$(commit b)"
 make_build "$main_dir" B "$(commit b)"
 run "$osi" install --lite main
@@ -394,7 +394,7 @@ check "the old binary is still installed" installed_is B
 make_build "$main_dir" B "$(commit b)"
 
 echo "# pull request from this repository"
-make_pr 30 "$(commit e)" bryan-uipath/ottospace false bryan-uipath
+make_pr 30 "$(commit e)" tommy-xr/ottospace false bryan-uipath
 publish_pr "$(commit e)" PR30
 run "$osi" install --lite pr 30
 check "installs the pull request build" installed_is PR30
@@ -403,7 +403,7 @@ check "shows the head commit" says "head: $(commit e)"
 check "state records the pull request" state_has "ref=30"
 run "$osi" update
 check "pull request unchanged: up to date" says "Up to date"
-make_pr 30 "$(commit f)" bryan-uipath/ottospace false bryan-uipath
+make_pr 30 "$(commit f)" tommy-xr/ottospace false bryan-uipath
 touch "$FAKE_GH_DIR/label-30"
 run env OSI_START_MAX=0 "$osi" update
 check "new head without a build fails" says "no build for commit ffffffffffff"
@@ -411,13 +411,13 @@ check "the old binary is still installed" installed_is PR30
 publish_pr "$(commit f)" PR30b
 run "$osi" update
 check "update follows the pull request's head" installed_is PR30b
-make_pr 31 "$(commit 1)" bryan-uipath/ottospace false bryan-uipath
+make_pr 31 "$(commit 1)" tommy-xr/ottospace false bryan-uipath
 publish_pr "$(commit 1)" WRONG "$(commit 2)"
 run "$osi" install --lite pr 31
 check "a build of another commit is refused" says "not the pull request's head"
 check "the old binary is still installed" installed_is PR30b
 
-make_pr 29 "$(commit 8)" bryan-uipath/ottospace false bryan-uipath
+make_pr 29 "$(commit 8)" tommy-xr/ottospace false bryan-uipath
 publish_pr "$(commit 8)" PR29 "$(commit 8)" 99
 run "$osi" install --lite pr 29
 check "a pull request build installs" installed_is PR29
@@ -441,7 +441,7 @@ check "--allow-fork with the wrong commit is refused" installed_is PR30b
 out="$(echo 3333333 | "$osi" install --lite pr 32 --allow-fork 2>&1)" || true
 check "--allow-fork with the typed commit installs" installed_is FORK
 # Same repository name but the fork flag set, and the reverse: both count as a fork.
-make_pr 33 "$(commit 3)" bryan-uipath/ottospace true mallory
+make_pr 33 "$(commit 3)" tommy-xr/ottospace true mallory
 run "$osi" install --lite pr 33
 check "isCrossRepository alone marks a fork" says "refusing to install a build from a fork"
 make_pr 34 "$(commit 3)" mallory/ottospace false mallory
@@ -631,7 +631,7 @@ run "$osi" install main
 run "$osi" rollback
 check "a web build whose app is gone: no rollback" says "the previous build's app is gone"
 check "and the command still runs this build's app" app_is W5
-make_pr 77 "$(commit 7)" bryan-uipath/ottospace false bryan-uipath
+make_pr 77 "$(commit 7)" tommy-xr/ottospace false bryan-uipath
 : >"$FAKE_GH_DIR/edits"
 run "$osi" install pr 77 --no-wait
 check "pr with no build: asked for with the label pr-build-web" grep -qxF "77 pr-build-web" "$FAKE_GH_DIR/edits"
@@ -642,7 +642,7 @@ check "pr installs the pull request's web build" app_is W7
 check "from build-web.yml" grep -qE -- "--workflow build-web.yml .*--commit $(commit 7)" "$FAKE_GH_DIR/log"
 check "its own artifact" grep -qF -- "-n ottospace-$target-web" "$FAKE_GH_DIR/log"
 publish_web "$(commit 8)" W8 "$(commit 9)"
-make_pr 78 "$(commit 8)" bryan-uipath/ottospace false bryan-uipath
+make_pr 78 "$(commit 8)" tommy-xr/ottospace false bryan-uipath
 touch "$FAKE_GH_DIR/label-78"
 run "$osi" install pr 78
 check "a web build of another commit: refused" says "not the pull request's head"
@@ -721,11 +721,11 @@ publish_pr "$(commit f)" PR30c
 run env GH_HOST=evil.example GH_REPO=evil/ottospace "$osi" install --lite pr 30
 check "the pull request build installs" installed_is PR30c
 check "gh was called three times" [ "$(wc -l <"$FAKE_GH_DIR/log" | tr -d ' ')" = 3 ]
-check "every call names github.com" [ "$(grep -c -- '-R github.com/bryan-uipath/ottospace' "$FAKE_GH_DIR/log")" = 3 ]
+check "every call names github.com" [ "$(grep -c -- '-R github.com/tommy-xr/ottospace' "$FAKE_GH_DIR/log")" = 3 ]
 check "GH_HOST and GH_REPO do not reach gh" eval "! grep -q evil '$FAKE_GH_DIR/log'"
 
 echo "# a build that is not finished"
-make_pr 35 "$(commit 5)" bryan-uipath/ottospace false bryan-uipath
+make_pr 35 "$(commit 5)" tommy-xr/ottospace false bryan-uipath
 publish_pr "$(commit 5)" PR35
 printf '77\tqueued\tnone\n77\tin_progress\tnone\n77\tcompleted\tsuccess\n' >"$FAKE_GH_DIR/run-$(commit 5)"
 run env OSI_POLL=0 "$osi" install --lite pr 35
@@ -736,10 +736,10 @@ check "then that it finished" says "Build finished after"
 printf '77\tin_progress\tnone\n' >"$FAKE_GH_DIR/run-$(commit 5)"
 run "$osi" install --lite pr 35 --no-wait
 check "--no-wait stops at a running build" [ "$status" != 0 ]
-check "and says its state with the run" says "is running: https://github.com/bryan-uipath/ottospace/actions/runs/77"
+check "and says its state with the run" says "is running: https://github.com/tommy-xr/ottospace/actions/runs/77"
 run env OSI_POLL=0 OSI_WAIT_MAX=2 "$osi" install --lite pr 35
 check "a build that never ends gives up" says "the build is still running after"
-make_pr 36 "$(commit 6)" bryan-uipath/ottospace false bryan-uipath
+make_pr 36 "$(commit 6)" tommy-xr/ottospace false bryan-uipath
 printf '78\tcompleted\tfailure\n' >"$FAKE_GH_DIR/run-$(commit 6)"
 run "$osi" install --lite pr 36
 printf '79\tcompleted\tcancelled\n' >"$FAKE_GH_DIR/run-$(commit 6)"
@@ -747,12 +747,12 @@ run "$osi" install --lite pr 36
 check "a cancelled build says a newer push replaces it" says "was cancelled (a newer push replaces it"
 printf '78\tcompleted\tfailure\n' >"$FAKE_GH_DIR/run-$(commit 6)"
 run "$osi" install --lite pr 36
-check "a failed build is named with its run" says "failed (failure): https://github.com/bryan-uipath/ottospace/actions/runs/78"
+check "a failed build is named with its run" says "failed (failure): https://github.com/tommy-xr/ottospace/actions/runs/78"
 check "the old binary is still installed" installed_is PR35
 rm -f "$FAKE_GH_DIR/run-$(commit 5)"
 
 echo "# a pull request without the label pr-build"
-make_pr 37 "$(commit 0)" bryan-uipath/ottospace false bryan-uipath
+make_pr 37 "$(commit 0)" tommy-xr/ottospace false bryan-uipath
 publish_pr "$(commit 0)" PR37
 # The run appears two polls after the label.
 printf '\n\n80\tqueued\tnone\n80\tcompleted\tsuccess\n' >"$FAKE_GH_DIR/run-$(commit 0)"
@@ -762,13 +762,13 @@ check "says it asked for a build" says "Asked GitHub to build pull request 37 (l
 check "waits for the run to appear" says "Build requested; waiting"
 check "then for the build" says "Build queued; waiting"
 check "and installs it" installed_is PR37
-make_pr 37 "$(commit 8)" bryan-uipath/ottospace false bryan-uipath
+make_pr 37 "$(commit 8)" tommy-xr/ottospace false bryan-uipath
 publish_pr "$(commit 8)" PR37b
 printf '\n81\tcompleted\tsuccess\n' >"$FAKE_GH_DIR/run-$(commit 8)"
 run env OSI_POLL=0 "$osi" update
 check "already labelled: the label is not added again" [ "$(wc -l <"$FAKE_GH_DIR/edits" | tr -d ' ')" = 1 ]
 check "waits for the run of the new head and installs it" installed_is PR37b
-make_pr 38 "$(commit 9)" bryan-uipath/ottospace false bryan-uipath
+make_pr 38 "$(commit 9)" tommy-xr/ottospace false bryan-uipath
 touch "$FAKE_GH_DIR/edit-fails"
 : >"$FAKE_GH_DIR/log"
 run env OSI_POLL=0 "$osi" install --lite pr 38
@@ -777,7 +777,7 @@ check "a label that cannot be added fails" [ "$status" != 0 ]
 check "and says to ask a maintainer" says "ask a maintainer to add it"
 check "it tries once" [ "$(grep -c '|pr edit 38' "$FAKE_GH_DIR/log")" = 1 ]
 check "nothing was installed" installed_is PR37b
-make_pr 39 "$(commit 9)" bryan-uipath/ottospace false bryan-uipath
+make_pr 39 "$(commit 9)" tommy-xr/ottospace false bryan-uipath
 run "$osi" install --lite pr 39 --no-wait
 check "--no-wait adds the label" [ -e "$FAKE_GH_DIR/label-39" ]
 check "and says the build was requested" says "is requested: run this again in a few minutes"
@@ -807,10 +807,10 @@ check "a title's escape sequences leave nothing behind" says "Bad itle x"
 printf '42\t%s\tfalse\ttrue\tKeys \342\214\230\342\207\247R\n' "$(commit 6)" >"$FAKE_GH_DIR/prs"
 run "$osi" list
 check "a title keeps its UTF-8" says "Keys ⌘⇧R"
-make_pr 35 "$(commit 7)" bryan-uipath/ottospace false bryan-uipath
+make_pr 35 "$(commit 7)" tommy-xr/ottospace false bryan-uipath
 printf '77\tin_progress\tnone\n' >"$FAKE_GH_DIR/run-$(commit 7)"
 run "$osi" update --no-wait
-check "update takes --no-wait" says "is running: https://github.com/bryan-uipath/ottospace/actions/runs/77"
+check "update takes --no-wait" says "is running: https://github.com/tommy-xr/ottospace/actions/runs/77"
 check "and installs nothing" installed_is PR35
 
 echo "# a running ottospace"
