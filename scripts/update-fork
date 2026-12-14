@@ -1,12 +1,11 @@
 #!/bin/bash
-# Bring the fork branch (remote-dev-app) up to date with upstream and install it:
+# Bring the fork's main up to date with upstream and install it:
 # fetch, rebase on upstream/main, test, build "ottospace remote-dev.app", install.
 #
 #   scripts/update-fork            all of it
 #   scripts/update-fork --check    fetch and say how far behind; change nothing
 #   scripts/update-fork --install  only install the app already built
-#   scripts/update-fork --push     origin/main to upstream/main (fast-forward),
-#                                  and the built branch to origin (force-with-lease)
+#   scripts/update-fork --push     the tested build to origin/main (force-with-lease)
 #
 # A conflict stops it mid-rebase: resolve, `git rebase --continue`, run it again.
 # Only --push pushes. The branch as it was is kept as backup/<branch>-<time>.
@@ -15,7 +14,7 @@ set -euo pipefail
 name="ottospace remote-dev.app"
 bundle_id="com.bryan-uipath.ottospace.remote-dev"
 dest="$HOME/Applications/$name"
-fork=remote-dev-app
+fork=main
 
 main() {
   cd "$(dirname "$0")/.."
@@ -77,7 +76,6 @@ push() {
   local head; head=$(git rev-parse --short=7 HEAD)
   git merge-base --is-ancestor upstream/main HEAD || die "behind upstream/main: run scripts/update-fork first"
   [ "$(cat target/web/.fork-built 2>/dev/null)" = "$head" ] || die "$head is not the tested build: run scripts/update-fork first"
-  git push origin upstream/main:main
   git push --force-with-lease origin "$fork:$fork"
 }
 
