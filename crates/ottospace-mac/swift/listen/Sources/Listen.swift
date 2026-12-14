@@ -61,8 +61,9 @@ private func chosen(_ name: String?) async -> Locale? {
 /// even with it on disk, and installs it for no one. Idempotent (false: reserved already); it
 /// throws past the system's most per app (`maximumReservedLocales`, 5).
 @available(macOS 26, *)
-private func reserve(_ locale: Locale) async throws {
-    _ = try await AssetInventory.reserve(locale: locale)
+@discardableResult
+private func reserve(_ locale: Locale) async throws -> Bool {
+    try await AssetInventory.reserve(locale: locale)
 }
 
 /// XPC's "connection invalid" (seen with `anonymous connection failed to decode send port`).
@@ -116,7 +117,7 @@ public func ottospace_listen_status(
             // Unreserved, a model on disk reads `supported`: a test run, which downloads none, would stop here.
             let how: String
             do {
-                how = try await AssetInventory.reserve(locale: locale) ? "new" : "held"
+                how = try await reserve(locale) ? "new" : "held"
             } catch {
                 let error = error as NSError
                 how = "\(error.domain) \(error.code)"
