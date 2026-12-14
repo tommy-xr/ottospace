@@ -1,31 +1,37 @@
 #!/bin/bash
-# Bring this fork branch up to date with upstream and install it:
+# Bring the fork branch (remote-dev-app) up to date with upstream and install it:
 # fetch, rebase on upstream/main, test, build "ottospace remote-dev.app", install.
 #
 #   scripts/update-fork            all of it
 #   scripts/update-fork --check    fetch and say how far behind; change nothing
 #   scripts/update-fork --install  only install the app already built
+#   scripts/update-fork --push     origin/main to upstream/main (fast-forward),
+#                                  and the built branch to origin (force-with-lease)
 #
 # A conflict stops it mid-rebase: resolve, `git rebase --continue`, run it again.
-# Nothing is pushed. The branch as it was is kept as backup/<branch>-<time>.
+# Only --push pushes. The branch as it was is kept as backup/<branch>-<time>.
 set -euo pipefail
 
 name="ottospace remote-dev.app"
 bundle_id="com.bryan-uipath.ottospace.remote-dev"
 dest="$HOME/Applications/$name"
+fork=remote-dev-app
 
 main() {
   cd "$(dirname "$0")/.."
   local built="target/web/$name"
-  local branch; branch=$(git symbolic-ref --short HEAD)
 
   if [ "${1:-}" = "--install" ]; then install "$built"; return; fi
 
-  [ "$branch" != main ] || die "on main: check out the fork branch"
+  # Checked before the branch: a rebase detaches HEAD.
   if [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; then
     die "a rebase is in progress: finish it first"
   fi
+  local branch; branch=$(git symbolic-ref --short HEAD)
+  [ "$branch" = "$fork" ] || die "on $branch: check out $fork"
   [ -z "$(git status --porcelain --untracked-files=no)" ] || die "uncommitted changes: commit them first"
+
+  if [ "${1:-}" = "--push" ]; then push; return; fi
 
   git fetch upstream
   local behind; behind=$(git rev-list --count HEAD..upstream/main)
@@ -62,6 +68,17 @@ main() {
   echo "built $built ($head)"
 
   install "$built"
+}
+
+# Pushes only a branch that is on upstream/main and was tested and built.
+push() {
+  git fetch origin
+  git fetch upstream
+  local head; head=$(git rev-parse --short=7 HEAD)
+  git merge-base --is-ancestor upstream/main HEAD || die "behind upstream/main: run scripts/update-fork first"
+  [ "$(cat target/web/.fork-built 2>/dev/null)" = "$head" ] || die "$head is not the tested build: run scripts/update-fork first"
+  git push origin upstream/main:main
+  git push --force-with-lease origin "$fork:$fork"
 }
 
 # Copies the built app into ~/Applications, unless it is running: quitting it
