@@ -1,5 +1,6 @@
 //! Says whether this Mac's on-device recogniser can transcribe a language, as the shim sees it:
-//! absent, unsupported, not installed, downloading or installed. It hears nothing. With
+//! absent, unsupported, not installed, downloading or installed, and how its language's
+//! reservation went (`new`, `held`, or an error's domain and code). It hears nothing. With
 //! `--install` it asks the system to download Apple's model first (CI's app-window job does, for
 //! the canary's transcript test); without it, nothing is downloaded.
 //!
@@ -16,5 +17,6 @@ fn main() {
         });
         println!("install: {:?}", receive.recv());
     }
-    println!("{:?}", ottospace_mac::speech::status(locale.as_deref()));
+    let (status, reserve) = ottospace_mac::speech::status_reserved(locale.as_deref());
+    println!("{status:?} (reserve: {})", reserve.as_deref().unwrap_or("not tried"));
 }

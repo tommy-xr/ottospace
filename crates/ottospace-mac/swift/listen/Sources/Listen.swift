@@ -101,26 +101,41 @@ public func ottospace_listen_ports() -> Int32 {
 /// 0: no recogniser here (below macOS 26, or built without its SDK). 1: supported, its model not
 /// installed. 2: installed. 3: being downloaded. 4: this locale is not supported. 5: macOS 26, but
 /// this Mac cannot run the transcriber (`isAvailable` false: a virtual machine, for one).
+/// `reserved` (`len` bytes, may be null) gets how the reservation went, for the event log: `new`,
+/// `held` (reserved already), or the error's domain and code (`NSCocoaErrorDomain 4099`).
 @_cdecl("ottospace_listen_status")
-public func ottospace_listen_status(_ locale: UnsafePointer<CChar>?) -> Int32 {
+public func ottospace_listen_status(
+    _ locale: UnsafePointer<CChar>?, _ reserved: UnsafeMutablePointer<CChar>?, _ len: Int
+) -> Int32 {
     #if OTTOSPACE_SPEECH_SDK
     if #available(macOS 26, *) {
         let name = named(locale)
-        return blocking {
-            guard SpeechTranscriber.isAvailable else { return 5 }
-            guard let locale = await chosen(name) else { return 4 }
+        let (code, how): (Int32, String) = blocking {
+            guard SpeechTranscriber.isAvailable else { return (5, "") }
+            guard let locale = await chosen(name) else { return (4, "") }
             // Unreserved, a model on disk reads `supported`: a test run, which downloads none, would stop here.
-            try? await reserve(locale)
+            let how: String
+            do {
+                how = try await AssetInventory.reserve(locale: locale) ? "new" : "held"
+            } catch {
+                let error = error as NSError
+                how = "\(error.domain) \(error.code)"
+            }
             let module = SpeechTranscriber(locale: locale, preset: .timeIndexedProgressiveTranscription)
             switch await AssetInventory.status(forModules: [module]) {
-            case .installed: return 2
-            case .downloading: return 3
-            case .supported: return 1
-            default: return 4
+            case .installed: return (2, how)
+            case .downloading: return (3, how)
+            case .supported: return (1, how)
+            default: return (4, how)
             }
         }
+        if let reserved, len > 0 {
+            _ = how.withCString { strlcpy(reserved, $0, len) }
+        }
+        return code
     }
     #endif
+    if let reserved, len > 0 { reserved.pointee = 0 }
     return 0
 }
 

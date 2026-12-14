@@ -112,8 +112,9 @@ pub(crate) fn ready(ear: Ear) -> Result<bool, String> {
         return Ok(present);
     }
     // A new process's answer: this one's can go stale (`speech_helper`).
-    let status = speech_helper::status()?;
-    event_log::event("speech_ready", process_fields(serde_json::json!({ "status": format!("{status:?}") })));
+    let (status, reserve) = speech_helper::status_reserved()?;
+    let fields = serde_json::json!({ "status": format!("{status:?}"), "reserve": reserve });
+    event_log::event("speech_ready", process_fields(fields));
     match status {
         Status::Installed => Ok(true),
         Status::NotInstalled | Status::Downloading => {
