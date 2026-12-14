@@ -15,6 +15,9 @@ name="ottospace remote-dev.app"
 bundle_id="com.bryan-uipath.ottospace.remote-dev"
 dest="$HOME/Applications/$name"
 fork=main
+# A self-signed certificate in the login keychain. An ad-hoc signature is a new identity each
+# build, so macOS forgets the app's Accessibility and Screen Recording grants; this one keeps them.
+identity="ottospace remote-dev local"
 
 main() {
   cd "$(dirname "$0")/.."
@@ -43,6 +46,7 @@ main() {
     install "$built"; return
   fi
 
+  security find-identity -p codesigning | grep -q "\"$identity\"" || die "no \"$identity\" signing certificate in the keychain"
   # The build needs room; a full disk mid-build leaves a broken target dir.
   local free; free=$(df -g . | awk 'NR==2 {print $4}')
   [ "$free" -ge 8 ] || die "only ${free} GB free: the build needs about 8"
@@ -61,7 +65,7 @@ main() {
   mv target/web/ottospace.app "$built"
   # Its own bundle id, so it stands beside an installed upstream app.
   plutil -replace CFBundleIdentifier -string "$bundle_id" "$built/Contents/Info.plist"
-  codesign --force --sign - "$built"
+  codesign --force --sign "$identity" "$built"
   codesign --verify --deep --strict "$built"
   echo "$head" > target/web/.fork-built
   echo "built $built ($head)"
