@@ -104,8 +104,9 @@ pub(crate) fn ready(ear: Ear) -> Result<bool, String> {
         }
         return Ok(present);
     }
-    let status = speech::status(None);
-    event_log::event("speech_ready", process_fields(serde_json::json!({ "status": format!("{status:?}") })));
+    let (status, reserve) = speech::status_reserved(None);
+    let fields = serde_json::json!({ "status": format!("{status:?}"), "reserve": reserve });
+    event_log::event("speech_ready", process_fields(fields));
     match status {
         Status::Installed => Ok(true),
         Status::NotInstalled | Status::Downloading => {

@@ -195,8 +195,9 @@ fn fields_of(event: &str) -> &'static [&'static str] {
         "page_stopped" => &["page", "stop", "end"],
         "listen_counts" => &["bundle", "buffers", "loud", "lines"],
         "listen_failed" => &["why", "up_min", "ports"],
-        // Asked at a transcript's or dictation's start.
-        "speech_ready" => &["status", "up_min", "ports"],
+        // Asked at a transcript's or dictation's start; `reserve`: the language's reservation, `new`,
+        // `held` or an error's domain and code.
+        "speech_ready" => &["status", "reserve", "up_min", "ports"],
         // The picker's list of an app's windows: how many, and why each other was left out.
         "pick_list" => &["bundle", "listed", "skipped"],
         // The developer's timed spin of a code city: frame times and counts only.
@@ -465,7 +466,10 @@ mod tests {
             ("page_stopped", json!({ "page": "report", "stop": "webrtc", "end": { "how": "exited", "code": 77 } })),
             ("listen_counts", json!({ "bundle": "us.zoom.xos", "buffers": 500, "loud": 0, "lines": 0 })),
             ("listen_failed", json!({ "why": "no_format", "up_min": 130, "ports": 1504 })),
-            ("speech_ready", json!({ "status": "Installed", "up_min": 130, "ports": 1504 })),
+            (
+                "speech_ready",
+                json!({ "status": "NotInstalled", "reserve": "NSCocoaErrorDomain 4099", "up_min": 130, "ports": 1504 }),
+            ),
             (
                 "place",
                 json!({ "bundle": "us.zoom.xos", "subrole": "AXStandardWindow", "modal": false, "sheet": false,
