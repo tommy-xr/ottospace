@@ -13,9 +13,8 @@ user_path="${PATH:-}"
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 
-repo="bryan-uipath/ottospace"
-# GitHub answers with the new name once the repository is renamed; the old one redirects.
-is_ours() { [ "$1" = "$repo" ] || [ "$1" = "bryan-uipath/taloplex" ]; }
+repo="tommy-xr/ottospace"
+is_ours() { [ "$1" = "$repo" ]; }
 # These names must match scripts/package.sh and .github/workflows/build-web.yml: the app's zip
 # (Chromium inside), a release's BUILD and SHA256SUMS, and a pull request's workflow, label and artifact.
 target="aarch64-apple-darwin"
