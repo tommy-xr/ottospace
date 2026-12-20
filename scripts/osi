@@ -13,7 +13,7 @@ user_path="${PATH:-}"
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 
-repo="bryan-uipath/ottospace"
+repo="tommy-xr/ottospace"
 # These names must match scripts/package.sh and .github/workflows/build-web.yml: the app's zip
 # (Chromium inside), a release's BUILD and SHA256SUMS, and a pull request's workflow, label and artifact.
 target="aarch64-apple-darwin"
