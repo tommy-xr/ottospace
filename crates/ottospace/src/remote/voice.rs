@@ -46,10 +46,11 @@ pub(crate) fn heard(samples: &[i16], stop: &AtomicBool) -> Result<String, String
     // The settings as last read: a flag just turned may not count until the file is read again.
     let settings = crate::config::live();
     let features = crate::features::of(&settings);
-    let ear = match speech::clip_model(settings.speech.as_ref(), &features, |model| crate::whisper::files(model).present()) {
-        Some(model) => Ear::Whisper(model),
-        None => Ear::Apple,
-    };
+    let ear =
+        match speech::clip_model(settings.speech.as_ref(), &features, |model| crate::whisper::files(model).present()) {
+            Some(model) => Ear::Whisper(model),
+            None => Ear::Apple,
+        };
     if ear == Ear::Apple {
         crate::dictate_live::model_in(stop, ear)?;
     }
