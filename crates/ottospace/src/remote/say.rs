@@ -88,17 +88,16 @@ impl Kept {
     /// Run by the dispatcher `by` (`Model::dispatcher`), as a say's router started for it is.
     fn start(key: &str, by: &OneShot) -> Result<Kept, String> {
         let unwanted = UNWANTED.load(SeqCst);
-        let (command, folder) = if std::env::var_os("OTTOSPACE_E2E").is_some()
-            && std::env::var_os("OTTOSPACE_VOICE_REAL").is_none()
-        {
-            let stand_in = std::env::var("OTTOSPACE_SAY_WARM").map_err(|_| "no kept router in a test run")?;
-            (crate::task_names::stand_in_for(stand_in, by), None)
-        } else {
-            let argv = ottospace_agents::say::kept(&by.model, !BARE_FAILED.load(SeqCst));
-            let argv = argv.ok_or("the dispatcher's model is no model")?;
-            let empty = Fresh::new("ottospace-say")?;
-            (in_folder(&argv, "ottospace-say", &empty.0)?, Some(empty))
-        };
+        let (command, folder) =
+            if std::env::var_os("OTTOSPACE_E2E").is_some() && std::env::var_os("OTTOSPACE_VOICE_REAL").is_none() {
+                let stand_in = std::env::var("OTTOSPACE_SAY_WARM").map_err(|_| "no kept router in a test run")?;
+                (crate::task_names::stand_in_for(stand_in, by), None)
+            } else {
+                let argv = ottospace_agents::say::kept(&by.model, !BARE_FAILED.load(SeqCst));
+                let argv = argv.ok_or("the dispatcher's model is no model")?;
+                let empty = Fresh::new("ottospace-say")?;
+                (in_folder(&argv, "ottospace-say", &empty.0)?, Some(empty))
+            };
         let router = Lined::start(command).map_err(|why| format!("the router did not start: {why}"))?;
         let (key, asked, bare) = (key.into(), Instant::now(), !BARE_FAILED.load(SeqCst));
         Ok(Kept { router, unwanted, key, says: 0, asked, bare, _folder: folder })
