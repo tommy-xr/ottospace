@@ -1,5 +1,5 @@
 //! A device's spoken clip turned into words on the Mac (`POST voice`): the recogniser dictation
-//! uses (`dictate_live`), Whisper's only when its model is already here. The sound is fed once and dropped; nothing
+//! uses (`dictate_live`), Whisper's or Parakeet's only when its model is already here. The sound is fed once and dropped; nothing
 //! keeps or logs it, nor the words. In a test run, a fixture stands for the recogniser.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -46,11 +46,14 @@ pub(crate) fn heard(samples: &[i16], stop: &AtomicBool) -> Result<String, String
     // The settings as last read: a flag just turned may not count until the file is read again.
     let settings = crate::config::live();
     let features = crate::features::of(&settings);
-    let ear =
-        match speech::clip_model(settings.speech.as_ref(), &features, |model| crate::whisper::files(model).present()) {
-            Some(model) => Ear::Whisper(model),
-            None => Ear::Apple,
-        };
+    let whisper_in = |model| crate::whisper::files(model).present();
+    // A build without Parakeet (before Swift 6.2) has a stub: Apple's then.
+    let parakeet_in = ottospace_mac::parakeet::available() && crate::parakeet::files().present();
+    let ear = match speech::clip_ear(settings.speech.as_ref(), &features, whisper_in, parakeet_in) {
+        speech::ClipEar::Apple => Ear::Apple,
+        speech::ClipEar::Whisper(model) => Ear::Whisper(model),
+        speech::ClipEar::Parakeet => Ear::Parakeet,
+    };
     if ear == Ear::Apple {
         crate::dictate_live::model_in(stop, ear)?;
     }

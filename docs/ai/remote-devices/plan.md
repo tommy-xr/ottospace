@@ -580,8 +580,8 @@ custom headers.
   until the person's next step. Typing into a terminal leaves its scroll position and the command
   a workspace offered there alone.
 - **Speech** on the Mac: a device sends a clip (WAV, 16 kHz mono 16-bit, a minute at most) and
-  the Mac hears it with the recogniser dictation uses (§7's engine; Whisper only when its model is
-  already in, else Apple's: a clip never downloads one), then
+  the Mac hears it with the recogniser dictation uses (§7's engine; Whisper or Parakeet only when its
+  model is already in, else Apple's: a clip never downloads one), then
   sends the words as a message or files them as a task. One clip at a time: another while one is
   heard is `503` at once, holding no connection. The sound is kept in
   memory only for the request and dropped; neither it nor the words are logged. A 4.8 s spoken
