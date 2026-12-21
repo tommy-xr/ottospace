@@ -113,15 +113,14 @@ impl Kept {
             let start = if asks { ottospace_agents::say::asked } else { ottospace_agents::say::kept };
             (start(&by.model, bare).ok_or("the dispatcher's model is no model")?, None, Vec::new())
         };
-        let (command, folder) = if std::env::var_os("OTTOSPACE_E2E").is_some()
-            && std::env::var_os("OTTOSPACE_VOICE_REAL").is_none()
-        {
-            let stand_in = std::env::var("OTTOSPACE_SAY_WARM").map_err(|_| "no kept router in a test run")?;
-            (crate::task_names::stand_in_for(stand_in, by), None)
-        } else {
-            let empty = Fresh::new("ottospace-say")?;
-            (in_folder(&argv, "ottospace-say", &empty.0)?, Some(empty))
-        };
+        let (command, folder) =
+            if std::env::var_os("OTTOSPACE_E2E").is_some() && std::env::var_os("OTTOSPACE_VOICE_REAL").is_none() {
+                let stand_in = std::env::var("OTTOSPACE_SAY_WARM").map_err(|_| "no kept router in a test run")?;
+                (crate::task_names::stand_in_for(stand_in, by), None)
+            } else {
+                let empty = Fresh::new("ottospace-say")?;
+                (in_folder(&argv, "ottospace-say", &empty.0)?, Some(empty))
+            };
         // The server's own lines are answered as they come: its start is not held up until an ask.
         let bare = bare && threads.is_none();
         Kept::run(command, threads, opening, folder, key, bare, unwanted)
