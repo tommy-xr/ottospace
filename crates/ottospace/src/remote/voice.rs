@@ -48,7 +48,8 @@ pub(crate) fn heard(samples: &[i16], stop: &AtomicBool) -> Result<String, String
     let features = crate::features::of(&settings);
     let whisper_in = |model| crate::whisper::files(model).present();
     // A build without Parakeet (before Swift 6.2) has a stub: Apple's then.
-    let parakeet_in = ottospace_mac::parakeet::available() && crate::parakeet::files().present();
+    // Asked only when Parakeet is chosen: `parakeet::files` also clears an old encoder.
+    let parakeet_in = || ottospace_mac::parakeet::available() && crate::parakeet::files().present();
     let ear = match speech::clip_ear(settings.speech.as_ref(), &features, whisper_in, parakeet_in) {
         speech::ClipEar::Apple => Ear::Apple,
         speech::ClipEar::Whisper(model) => Ear::Whisper(model),
@@ -61,7 +62,10 @@ pub(crate) fn heard(samples: &[i16], stop: &AtomicBool) -> Result<String, String
         return Err(STOPPED.into());
     }
     let (said, lines) = mpsc::channel();
-    let recogniser = Recogniser::new(ear, f64::from(wav::RATE), move |heard| drop(said.send(heard)), |_| {})?;
+    // Parakeet's errors may name a path: the device gets none (as its log, `Recogniser::new`).
+    let private = |why: String| if ear == Ear::Parakeet { "Parakeet failed".to_string() } else { why };
+    let recogniser =
+        Recogniser::new(ear, f64::from(wav::RATE), move |heard| drop(said.send(heard)), |_| {}).map_err(private)?;
     for chunk in samples.chunks(CHUNK) {
         let floats: Vec<f32> = chunk.iter().map(|s| f32::from(*s) / 32768.0).collect();
         recogniser.feed(&floats);
@@ -74,7 +78,7 @@ pub(crate) fn heard(samples: &[i16], stop: &AtomicBool) -> Result<String, String
         match lines.recv_timeout(until.saturating_duration_since(Instant::now())) {
             Ok(Heard::Line { text, is_final: true, .. }) => words.push(text.trim().to_string()),
             Ok(Heard::Line { .. }) => {}
-            Ok(Heard::Failed(why)) => return Err(format!("the recogniser: {why}")),
+            Ok(Heard::Failed(why)) => return Err(format!("the recogniser: {}", private(why))),
             Ok(Heard::Finished) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => return Err("the recogniser took too long".into()),
         }
