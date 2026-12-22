@@ -457,6 +457,15 @@ impl Workspace {
                 calls.map_or(refused(Refused::NotFound), |calls| ok(json!(calls)))
             }
             Ask::Workspace(task) => self.remote_workspace(task).map_or(refused(Refused::NotFound), ok),
+            // A page here may do anything (a notebook runs code): as typing in a terminal.
+            Ask::WebPage { .. } if !grants.control => {
+                said(403, "pages on this Mac are off: set remote.control in the settings")
+            }
+            Ask::WebPage { task, pane } => match (model.remote_page(task, pane), random_hex(32)) {
+                (Some(url), Ok(key)) => ok(json!({ "url": url, "key": key })),
+                (None, _) => refused(Refused::NotFound),
+                (_, Err(_)) => said(503, "no key could be made"),
+            },
             Ask::City(task) => {
                 // Followed: its checkout is read, on show or not (`Model::remote_city_dirs`).
                 self.dispatch(Action::RemoteCity { task }, Origin::Remote(grants), window, cx);

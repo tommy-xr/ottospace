@@ -18,6 +18,8 @@ struct Shell {
     tasks: u64,
     screen: u64,
     sent: Vec<Ask>,
+    /// Web pane 9's address.
+    page: Option<String>,
     /// The device may only read: no `answer`, no `start`.
     read_only: bool,
 }
@@ -36,6 +38,9 @@ fn answer(shell: &mut Shell, ask: Ask) -> Reply {
         Ask::Conversation(1) => Reply::Json(200, json!({ "task": 1, "entries": [] })),
         Ask::ToolCalls { task: 1, group: 4 } => Reply::Json(200, json!({ "task": 1, "group": 4, "calls": [] })),
         Ask::Workspace(1) => Reply::Json(200, json!({ "task": 1, "panes": [] })),
+        Ask::WebPage { task: 1, pane: 9 } if shell.page.is_some() => {
+            Reply::Json(200, json!({ "url": shell.page, "key": "k3y" }))
+        }
         Ask::City(1) => Reply::Json(200, json!({ "task": 1, "ready": true, "boxes": [] })),
         Ask::Terminal(5) => Reply::Json(200, json!({ "pane": 5, "cols": 80, "rows": 24, "version": shell.screen })),
         Ask::Answer { ticket: 7, .. } => Reply::Json(200, json!({ "answered": true })),
@@ -699,4 +704,92 @@ fn the_phones_page_and_its_script_are_served_with_its_token_alone() {
     assert!(fetched(addr, "/v1/nope/app.js").starts_with("HTTP/1.1 404"));
     // Static: the shell was asked nothing.
     assert!(shell.lock().unwrap().sent.is_empty());
+}
+
+/// `text` sent to `port` here, all that comes back.
+fn exchange(port: u64, text: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", port as u16)).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+    stream.write_all(text.as_bytes()).unwrap();
+    let mut reply = String::new();
+    let _ = stream.read_to_string(&mut reply);
+    reply
+}
+
+/// A dev server: it says back each request whole, and a socket's first message.
+fn dev_server() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut head, mut length) = (String::new(), 0);
+            while !head.ends_with("\r\n\r\n") {
+                let from = head.len();
+                reader.read_line(&mut head).unwrap();
+                if let Some(n) = head[from..].strip_prefix("content-length: ") {
+                    length = n.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            if head.contains("upgrade: websocket") {
+                stream.write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r\n").unwrap();
+                let mut said = [0; 4];
+                reader.read_exact(&mut said).unwrap();
+                stream.write_all(&said).unwrap();
+                continue;
+            }
+            let said = format!("{head}{}", String::from_utf8(body).unwrap());
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{said}", said.len()).unwrap();
+        }
+    });
+    port
+}
+
+#[test]
+fn a_web_panes_page_is_served_to_who_has_its_key_while_the_pane_is_open() {
+    let (server, client, shell) = start();
+    assert_eq!(client.post("tasks/1/pages/9", &json!({})).unwrap().0, 404, "no such pane");
+    let dev = dev_server();
+    shell.lock().unwrap().page = Some(format!("http://localhost:{dev}/app"));
+    let (status, page) = client.post("tasks/1/pages/9", &json!({})).unwrap();
+    assert_eq!((status, page["path"].as_str()), (200, Some("/__ottospace/k3y/app")), "{page}");
+    let port = page["port"].as_u64().unwrap();
+    // Asked again: the same port.
+    assert_eq!(client.post("tasks/1/pages/9", &json!({})).unwrap().1["port"].as_u64(), Some(port));
+
+    assert!(exchange(port, "GET /app HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 403 "), "no key");
+    assert!(exchange(port, "GET /__ottospace/other/app HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 403 "));
+    let first = exchange(port, "GET /__ottospace/k3y/app HTTP/1.1\r\n\r\n");
+    let cookie = format!("ottospace_page_{port}=k3y");
+    assert!(first.starts_with("HTTP/1.1 302 ") && first.contains("Location: /app\r\n"), "{first}");
+    assert!(first.contains(&format!("Set-Cookie: {cookie};")), "{first}");
+
+    let post = format!("POST /save HTTP/1.1\r\nHost: h\r\nCookie: {cookie}\r\nContent-Length: 5\r\n\r\nhello");
+    let said = exchange(port, &post);
+    assert!(said.contains(&format!("POST /save HTTP/1.1\r\nhost: localhost:{dev}\r\n")), "{said}");
+    assert!(said.ends_with("\r\n\r\nhello") && !said.contains("k3y"), "{said}");
+    let socket =
+        format!("GET /ws HTTP/1.1\r\nCookie: {cookie}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\nping");
+    assert!(exchange(port, &socket).ends_with("\r\n\r\nping"));
+
+    // The pane closed: the shell's next word ends it.
+    shell.lock().unwrap().page = None;
+    thread::sleep(Duration::from_millis(5100));
+    let _ = exchange(port, &post);
+    thread::sleep(Duration::from_millis(200));
+    assert!(TcpStream::connect(("127.0.0.1", port as u16)).is_err(), "its port closed");
+    drop(server);
+}
+
+#[test]
+fn a_stopped_server_closes_its_pages() {
+    let (server, client, shell) = start();
+    shell.lock().unwrap().page = Some(format!("http://localhost:{}/", dev_server()));
+    let port = client.post("tasks/1/pages/9", &json!({})).unwrap().1["port"].as_u64().unwrap();
+    drop(server);
+    thread::sleep(Duration::from_millis(200));
+    assert!(TcpStream::connect(("127.0.0.1", port as u16)).is_err());
 }
