@@ -1,5 +1,5 @@
-//! A device's spoken clip turned into words on the Mac (`POST voice`): the recogniser dictation
-//! uses (`dictate_live`), Whisper's or Parakeet's only when its model is already here. The sound is fed once and dropped; nothing
+//! A device's spoken clip turned into words on the Mac (`POST voice`): Apple's on-device
+//! recogniser, or Whisper's or Parakeet's when chosen and its model is already here. The sound is fed once and dropped; nothing
 //! keeps or logs it, nor the words. In a test run, a fixture stands for the recogniser.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use ottospace_core::speech;
-use ottospace_mac::speech::Heard;
+use ottospace_mac::speech::{self as apple, Heard};
 use ottospace_remote::server::Transcribe;
 use ottospace_remote::wav;
 
@@ -64,14 +64,22 @@ pub(crate) fn heard(samples: &[i16], stop: &AtomicBool) -> Result<String, String
     let (said, lines) = mpsc::channel();
     // Parakeet's errors may name a path: the device gets none (as its log, `Recogniser::new`).
     let private = |why: String| if ear == Ear::Parakeet { "Parakeet failed".to_string() } else { why };
-    let recogniser =
-        Recogniser::new(ear, f64::from(wav::RATE), move |heard| drop(said.send(heard)), |_| {}).map_err(private)?;
-    for chunk in samples.chunks(CHUNK) {
-        let floats: Vec<f32> = chunk.iter().map(|s| f32::from(*s) / 32768.0).collect();
-        recogniser.feed(&floats);
+    let on = move |heard| drop(said.send(heard));
+    let feed_all = |feed: &dyn Fn(&[f32])| {
+        for chunk in samples.chunks(CHUNK) {
+            feed(&chunk.iter().map(|s| f32::from(*s) / 32768.0).collect::<Vec<f32>>());
+        }
+    };
+    // Each recogniser drops once fed, its input's end: the last lines come, then `Finished`.
+    if ear == Ear::Apple {
+        // In this process: a clip fed at once would overrun `speech_helper`'s queue.
+        let recogniser = apple::Recogniser::new(None, f64::from(wav::RATE), on)
+            .map_err(|why| format!("the recogniser did not start: {why}"))?;
+        feed_all(&|samples| recogniser.feed(samples));
+    } else {
+        let recogniser = Recogniser::new(ear, f64::from(wav::RATE), on, |_| {}).map_err(private)?;
+        feed_all(&|samples| recogniser.feed(samples));
     }
-    // Its input ends: the last lines come, then `Finished`.
-    drop(recogniser);
     let until = Instant::now() + WAIT;
     let mut words = Vec::new();
     loop {
