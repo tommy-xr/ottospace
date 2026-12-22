@@ -285,6 +285,11 @@ impl Server {
         &self.addrs
     }
 
+    /// Stops serving web panes' pages, their open sockets too: the device lost `control`.
+    pub fn close_pages(&self) {
+        web::close(&self.shared, |_| true);
+    }
+
     /// Listens on `addrs` from now on: those kept stay as they are (their sockets, the epoch, the
     /// count), those gone close, new ones are bound. The new ones that failed, to try again.
     pub fn rebind(&mut self, addrs: &[SocketAddr]) -> Vec<(SocketAddr, io::Error)> {
@@ -329,6 +334,7 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.shared.stop.store(true, SeqCst);
         self.shared.changed.notify_all();
+        self.close_pages();
         // Each looks at `stop` every 50 ms.
         for accepting in self.accepts.drain(..) {
             let _ = accepting.thread.join();
@@ -349,14 +355,14 @@ fn accept(listener: TcpListener, bound: SocketAddr, shared: Arc<Shared>, ends: A
                     let _ = (&stream).write_all(&http::error(503));
                     continue;
                 }
-                let shared = shared.clone();
+                let (shared, ends) = (shared.clone(), ends.clone());
                 let number = shared.opened.fetch_add(1, SeqCst);
                 if let Ok(kept) = stream.try_clone() {
                     shared.open.lock().unwrap_or_else(|e| e.into_inner()).push((number, bound, kept));
                 }
                 thread::spawn(move || {
                     let _ = stream.set_nonblocking(false);
-                    serve(stream, bound, &shared);
+                    serve(stream, (bound, &ends), &shared);
                     shared.open.lock().unwrap_or_else(|e| e.into_inner()).retain(|(n, _, _)| *n != number);
                     shared.connections.fetch_sub(1, SeqCst);
                 });
@@ -369,8 +375,8 @@ fn accept(listener: TcpListener, bound: SocketAddr, shared: Arc<Shared>, ends: A
 }
 
 /// One connection: one request, or a WebSocket. The path is never logged: it holds the token.
-/// `bound`: the listener's address that took it.
-fn serve(stream: TcpStream, bound: SocketAddr, shared: &Arc<Shared>) {
+/// `bound`: the listener's address that took it, and whether that address was dropped.
+fn serve(stream: TcpStream, (bound, gone): (SocketAddr, &AtomicBool), shared: &Arc<Shared>) {
     let Ok(out) = stream.try_clone() else { return };
     let mut reader = BufReader::new(Timed { stream, until: Some(Instant::now() + READ_TIMEOUT) });
     // A spoken clip's body may be a minute of sound; any other, a little JSON.
@@ -390,7 +396,7 @@ fn serve(stream: TcpStream, bound: SocketAddr, shared: &Arc<Shared>) {
         Ok(Route::Voice { task }) => voice(task, &request, shared),
         Ok(Route::Say { propose }) => say::say(propose, &request, shared),
         Ok(Route::WebPage { task, pane }) => match out.local_addr() {
-            Ok(local) => web::open(task, pane, bound, local, shared),
+            Ok(local) => web::open(task, pane, bound, local, gone, shared),
             Err(_) => http::error(503),
         },
         Ok(route) => respond(route, &request.body, shared),

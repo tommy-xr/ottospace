@@ -18,6 +18,8 @@ const MAX_PAGE_CONNECTIONS: usize = 64;
 /// How long the shell's word that a pane still shows its page is good for.
 const RECHECK: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long either end may take none of what it is sent before the connection ends.
+const STALLED: Duration = Duration::from_secs(30);
 /// The most bytes of a page's reply before its body.
 const MAX_REPLY_HEAD: u64 = 64 << 10;
 /// A first visit's path starts with it, then the key.
@@ -78,8 +80,16 @@ impl Target {
 }
 
 /// Serves `pane`'s page to a device that reached `local` (`under`, as bound). `{"port": 52011,
-/// "path": "/__ottospace/<key>/"}`: the device opens it on the host it already has.
-pub(super) fn open(task: u32, pane: u32, under: SocketAddr, local: SocketAddr, shared: &Arc<Shared>) -> Vec<u8> {
+/// "path": "/__ottospace/<key>/"}`: the device opens it on the host it already has. `gone`: that
+/// listener's address was dropped.
+pub(super) fn open(
+    task: u32,
+    pane: u32,
+    under: SocketAddr,
+    local: SocketAddr,
+    gone: &AtomicBool,
+    shared: &Arc<Shared>,
+) -> Vec<u8> {
     let body = match shared.ask(Ask::WebPage { task, pane }) {
         Some(Reply::Json(200, body)) => body,
         Some(Reply::Json(status, body)) => return http::response(status, &body.to_string()),
@@ -93,15 +103,20 @@ pub(super) fn open(task: u32, pane: u32, under: SocketAddr, local: SocketAddr, s
         http::response(200, &json!({ "port": port, "path": format!("{ENTRY}{key}{path}") }).to_string())
     };
     let mut pages = shared.pages.lock().unwrap_or_else(|e| e.into_inner());
-    if shared.stop.load(SeqCst) {
+    // Under the lock `close` takes: none is opened after it.
+    if shared.stop.load(SeqCst) || gone.load(SeqCst) {
         return http::error(503);
     }
-    let same = |page: &&mut Served| {
+    let same = |page: &Served| {
         (page.task, page.pane, page.under, page.at.ip()) == (task, pane, under, local.ip()) && page.target == target
     };
-    if let Some(page) = pages.iter_mut().find(same) {
+    if let Some(at) = pages.iter().position(same) {
+        // The newest again: the last to make room.
+        let mut page = pages.remove(at);
         page.checked = Instant::now();
-        return reply(page.at.port(), &page.key);
+        let said = reply(page.at.port(), &page.key);
+        pages.push(page);
+        return said;
     }
     let mut at = local;
     at.set_port(0);
@@ -189,6 +204,12 @@ fn serve(stream: TcpStream, at: SocketAddr, shared: &Shared) {
         );
         return drop(write_reply(&out, reply.as_bytes()));
     }
+    // Another site's page, or one served on another port here (`SameSite` is by host): no writes.
+    let foreign = request.header("origin").is_some_and(|origin| Some(origin) != ours(&request).as_deref());
+    let safe = matches!(request.method.as_str(), "GET" | "HEAD" | "OPTIONS") && request.header("upgrade").is_none();
+    if foreign && !safe {
+        return refuse(403);
+    }
     let brought = cookies(&request).any(|(name, value)| name == cookie && same(value.as_bytes(), key.as_bytes()));
     if !brought {
         return refuse(403);
@@ -203,13 +224,21 @@ fn serve(stream: TcpStream, at: SocketAddr, shared: &Shared) {
     }
     reader.get_mut().until = None;
     let _ = reader.get_ref().stream.set_read_timeout(None);
-    let _ = out.set_write_timeout(None);
-    let _ = server.set_write_timeout(None);
+    let _ = out.set_write_timeout(Some(STALLED));
+    let _ = server.set_write_timeout(Some(STALLED));
     let (Ok(mut to_server), Ok(ends)) = (server.try_clone(), out.try_clone()) else { return refuse(502) };
-    // The request's body, or a socket's messages; the device gone, so is the request.
+    // This request's body alone, or a socket's messages: a second request would go unchecked.
+    let open_ended = request.header("upgrade").is_some() || request.header("transfer-encoding").is_some();
+    let length = request.header("content-length").and_then(|n| n.parse().ok()).unwrap_or(0);
     let sending = thread::spawn(move || {
-        let _ = io::copy(&mut reader, &mut to_server);
-        let _ = to_server.shutdown(std::net::Shutdown::Both);
+        let sent = match open_ended {
+            true => io::copy(&mut reader, &mut to_server),
+            false => io::copy(&mut (&mut reader).take(length), &mut to_server)
+                .and_then(|_| io::copy(&mut reader, &mut io::sink())),
+        };
+        // The device is done sending, or gone: its server sees the same.
+        let how = if sent.is_ok() { std::net::Shutdown::Write } else { std::net::Shutdown::Both };
+        let _ = to_server.shutdown(how);
     });
     let mut from_server = BufReader::new(server);
     let _ = reply_head(&mut from_server, &target)
@@ -235,8 +264,8 @@ fn still_open(at: SocketAddr, shared: &Shared) -> bool {
             pages.iter_mut().filter(|page| page.at == at).for_each(|page| page.checked = Instant::now());
             true
         }
-        // A busy shell: refused now, asked again by the next request.
-        None => false,
+        // A busy shell: its last word holds, the next request asks again.
+        None => true,
         Some(_) => {
             // This connection too: its refusal may not arrive.
             close(shared, |page| page.at == at);
@@ -252,6 +281,11 @@ fn entered(target: &str, key: &str) -> Option<String> {
     same(given.as_bytes(), key.as_bytes()).then(|| format!("/{}", path.trim_start_matches(['/', '\\'])))
 }
 
+/// This port as the device's browser names it.
+fn ours(request: &http::Request) -> Option<String> {
+    request.header("host").map(|host| format!("http://{host}"))
+}
+
 fn cookies(request: &http::Request) -> impl Iterator<Item = (&str, &str)> {
     let all = request.headers.iter().filter(|(name, _)| name == "cookie").flat_map(|(_, value)| value.split(';'));
     all.filter_map(|pair| pair.trim().split_once('='))
@@ -261,11 +295,11 @@ fn cookies(request: &http::Request) -> impl Iterator<Item = (&str, &str)> {
 /// own (dev servers refuse another), no key, one request a connection.
 fn carried(request: &http::Request, target: &Target) -> Vec<u8> {
     let own = format!("http://{}", target.authority());
-    let ours = request.header("host").map(|host| format!("http://{host}"));
+    let ours = ours(request);
     let mut head = format!("{} {} HTTP/1.1\r\nhost: {}\r\n", request.method, request.target, target.authority());
     for (name, value) in &request.headers {
         let value = match name.as_str() {
-            "host" | "connection" | "keep-alive" | "proxy-connection" | "expect" | "cookie" => continue,
+            "host" | "connection" | "keep-alive" | "proxy-connection" | "cookie" => continue,
             "origin" | "referer" => match ours.as_ref().and_then(|ours| value.strip_prefix(ours.as_str())) {
                 Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{own}{rest}"),
                 _ => value.clone(),
@@ -286,27 +320,44 @@ fn carried(request: &http::Request, target: &Target) -> Vec<u8> {
     head.into_bytes()
 }
 
-/// A reply's line and headers, a redirect to its own server made one to its path: the device has
-/// no `localhost:5173`.
+/// A reply's lines and headers (interim ones too), a redirect to its own server made one to its
+/// path: the device has no `localhost:5173`. The connection ends with it, unless it is a socket's.
 fn reply_head(from: &mut impl BufRead, target: &Target) -> io::Result<Vec<u8>> {
     let own = format!("http://{}", target.authority());
     let (mut head, mut from) = (Vec::new(), from.take(MAX_REPLY_HEAD));
-    loop {
+    let mut line = || -> io::Result<Vec<u8>> {
         let mut line = Vec::new();
-        if from.read_until(b'\n', &mut line)? == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
+        match from.read_until(b'\n', &mut line)? {
+            0 => Err(io::ErrorKind::UnexpectedEof.into()),
+            _ => Ok(line),
         }
-        let location = std::str::from_utf8(&line)
-            .ok()
-            .and_then(|line| line.split_once(':'))
-            .filter(|(name, _)| name.eq_ignore_ascii_case("location"))
-            .and_then(|(_, value)| value.trim().strip_prefix(own.as_str()))
-            .filter(|rest| rest.is_empty() || rest.starts_with('/'));
-        match location {
-            Some(rest) => head.extend(format!("Location: /{}\r\n", rest.trim_start_matches('/')).bytes()),
-            None => head.extend(&line),
+    };
+    loop {
+        let first = line()?;
+        let code = String::from_utf8_lossy(&first).split(' ').nth(1).and_then(|code| code.trim().parse::<u16>().ok());
+        head.extend(&first);
+        let last = !matches!(code, Some(100 | 102..=199));
+        loop {
+            let line = line()?;
+            if line == b"\r\n" || line == b"\n" {
+                break;
+            }
+            let text = String::from_utf8_lossy(&line);
+            let (name, value) = text.split_once(':').unwrap_or((&text, ""));
+            let path = value.trim().strip_prefix(own.as_str()).filter(|rest| rest.is_empty() || rest.starts_with('/'));
+            match (name.to_ascii_lowercase().as_str(), path) {
+                ("location", Some(path)) => {
+                    head.extend(format!("Location: /{}\r\n", path.trim_start_matches('/')).bytes());
+                }
+                ("connection" | "keep-alive", _) if code != Some(101) => {}
+                _ => head.extend(&line),
+            }
         }
-        if line == b"\r\n" || line == b"\n" {
+        if last && code != Some(101) {
+            head.extend(b"Connection: close\r\n");
+        }
+        head.extend(b"\r\n");
+        if last {
             return Ok(head);
         }
     }
@@ -364,10 +415,22 @@ mod tests {
             let reply = format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\n\r\nbody");
             String::from_utf8(reply_head(&mut reply.as_bytes(), &target).unwrap()).unwrap()
         };
-        assert_eq!(head("http://localhost:5173/login"), "HTTP/1.1 302 Found\r\nLocation: /login\r\n\r\n");
+        let found = |to: &str| format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nConnection: close\r\n\r\n");
+        assert_eq!(head("http://localhost:5173/login"), found("/login"));
+        assert_eq!(head("http://localhost:51730/x"), found("http://localhost:51730/x"));
+    }
+
+    /// Its browser would send a next request down a kept connection, unchecked.
+    #[test]
+    fn a_reply_ends_its_connection_after_interim_ones_a_sockets_stays() {
+        let (target, _) = parse("http://localhost:5173/").unwrap();
+        let head = |reply: &str| String::from_utf8(reply_head(&mut reply.as_bytes(), &target).unwrap()).unwrap();
+        let hints = "HTTP/1.1 103 Early Hints\r\nLink: </a.css>\r\n\r\n";
         assert_eq!(
-            head("http://localhost:51730/x"),
-            "HTTP/1.1 302 Found\r\nLocation: http://localhost:51730/x\r\n\r\n"
+            head(&format!("{hints}HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\nbody")),
+            format!("{hints}HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
         );
+        let socket = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n\r\n";
+        assert_eq!(head(socket), socket);
     }
 }

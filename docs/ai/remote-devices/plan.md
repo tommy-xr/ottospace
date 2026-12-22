@@ -651,8 +651,10 @@ off; WireGuard carries everything, and only the owner's tailnet devices reach th
   (`control`: a page may run code, as a terminal does). It is served on a port of its own, on the
   address the device reached, unencrypted; each request needs the page's key, a cookie its first
   visit leaves. Only `http:` to loopback, only while the pane shows that server (asked again as
-  requests come, at most every 5 s; a socket already open stays until the next one asks). The
-  page gets its own `Host` and `Origin`, never the key.
+  requests come, at most every 5 s; a socket already open stays until the next one asks); all of
+  them end when `control` goes off. The page gets its own `Host` and `Origin`, never the key.
+  Cookies are by host, not port: another server on this Mac that the device also opens gets them,
+  as every `localhost` server does from a browser here. A write from another origin is refused.
 - A card's id is its task's: `POST cards/<task>/answer` names the ticket and the run of the agent
   that asked it (`run`: tickets start again in each run) in its body.
 - §5's Session: `GET agents` lists a session no task has (`task` null), with its runner's

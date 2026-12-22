@@ -201,6 +201,9 @@ impl Listener {
                 (running.addrs, running.missing) = (addrs, !failed.is_empty());
                 logged(running, &failed, remote.port());
             }
+            if running.control && !control {
+                running.server.close_pages();
+            }
             running.control = control;
             return;
         }

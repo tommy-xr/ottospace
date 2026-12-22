@@ -775,6 +775,9 @@ fn a_web_panes_page_is_served_to_who_has_its_key_while_the_pane_is_open() {
         format!("GET /ws HTTP/1.1\r\nCookie: {cookie}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\nping");
     assert!(exchange(port, &socket).ends_with("\r\n\r\nping"));
 
+    let foreign = post.replace("Host: h\r\n", "Host: h\r\nOrigin: http://h:1\r\n");
+    assert!(exchange(port, &foreign).starts_with("HTTP/1.1 403 "), "another port's page writes");
+
     // The pane closed: the shell's next word ends it.
     shell.lock().unwrap().page = None;
     thread::sleep(Duration::from_millis(5100));
