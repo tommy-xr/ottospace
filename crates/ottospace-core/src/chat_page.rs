@@ -1097,9 +1097,9 @@ pub fn note_words(text: &str) -> String {
     clean(text).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// A call's line with no gist to say it: `Bash · ls`.
+/// A call's line with no gist to say it: `Bash · ls`; an MCP tool's label is its name again, said once.
 pub fn tool_line(tool: &str, label: &str) -> String {
-    format!("{tool} · {label}")
+    if tool == label { tool.to_string() } else { format!("{tool} · {label}") }
 }
 
 /// A call denied without asking: `Denied without asking (rule): Bash · rm`.
@@ -1161,12 +1161,12 @@ pub(crate) fn call_row(item: &Item, look: &Look) -> Option<CallRow> {
         None => (words, code, mono),
     };
     // Open: a command whole and what it printed (cleaned, credential-shaped parts hidden), else its detail.
-    let command = gist.as_ref().and_then(Gist::command);
+    let command = gist.as_ref().filter(|_| open).and_then(Gist::command);
     let input = match memory {
         Some((_, words)) => open.then(|| clean(&words)),
         None => open.then(|| command.clone().unwrap_or_else(|| clean(detail.text()))),
     };
-    let output = output.as_ref().filter(|_| open && command.is_some()).map(|output| {
+    let output = output.as_ref().filter(|_| command.is_some()).map(|output| {
         let printed = transcript::details(output.text());
         transcript::cut(&printed, gist::MAX_OUTPUT).to_string()
     });
