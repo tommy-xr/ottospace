@@ -210,7 +210,7 @@ What a call did, as its row on the Mac says it, credential-shaped parts hidden:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `words` | string | A command's description, else what it touched: a path, a search, `Opened out/report.html`. Another tool's is its first short argument: show `tool` with it |
+| `words` | string | A command's description, else what it touched: a path, a search, `Opened out/report.html`. Another tool's is its name and first short argument, `docs/list: rust gpui`. A filed task's name or a proof's verdict in it may be older than now: the topic does not move with them |
 | `code` | string or null | The command under them, its first line |
 | `mono` | bool | `words` is a command itself |
 | `icon` | string | `shell`, `read`, `edit`, `search`, `web`, `agent`, `skill`, `tool`, `ask` |

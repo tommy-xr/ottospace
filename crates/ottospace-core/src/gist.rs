@@ -59,8 +59,19 @@ pub struct Shape {
     pub note: bool,
 }
 
+/// `cut`, with no part of a pass or token its end may have crossed (32 and 64 hex digits): what
+/// hides those finds whole ones only.
+pub(crate) fn cut_whole(text: &str, max: usize) -> &str {
+    let kept = cut(text, max);
+    if kept.len() == text.len() {
+        return kept;
+    }
+    let part = kept.len() - kept.trim_end_matches(|c: char| c.is_ascii_hexdigit()).len();
+    &kept[..kept.len() - part.min(63)]
+}
+
 fn kept(text: &str) -> Text {
-    Text::new(cut(text, MAX_GIST))
+    Text::new(cut_whole(text, MAX_GIST))
 }
 
 /// A Claude Code call's gist, from its input. `None`: nothing in it to show; the row keeps its label.
@@ -190,7 +201,7 @@ impl Gist {
         };
         // A path is hidden as written, in `path_line`.
         let line = if matches!(self.kind, Kind::Path | Kind::Pattern) { line } else { hide(&line) };
-        let shown = cut(&line, MAX_LINE);
+        let shown = cut_whole(&line, MAX_LINE);
         if shown.len() < line.len() { format!("{shown}…") } else { line }
     }
 
@@ -199,7 +210,7 @@ impl Gist {
     pub fn note(&self) -> Option<String> {
         let note = source(self.note.text());
         let first = note.lines().map(str::trim).find(|line| !line.is_empty())?;
-        Some(cut(&hide(first), MAX_LINE).to_string())
+        Some(cut_whole(&hide(first), MAX_LINE).to_string())
     }
 
     /// The model's own words for the call: a command's note, a sub-agent's description.
@@ -322,6 +333,27 @@ mod tests {
         let padded = claude("Bash", &json!({"command": format!("echo ok{}; rm -rf ~", " ".repeat(MAX_GIST))})).unwrap();
         assert_eq!(padded.line(None), "echo ok …");
         assert!(padded.command().is_some_and(|command| command.ends_with("\n…")));
+    }
+
+    #[test]
+    fn a_cut_leaves_no_part_of_a_pass() {
+        let token = "0123456789abcdef".repeat(4);
+        for secret in [&token[..32], &token] {
+            let clear = |shown: String| assert!(shown.contains(secret) || !shown.contains('0'), "{shown}");
+            // Wherever a cut can cross it, in a command and in its description.
+            for part in 1..secret.len() {
+                let said = |pad: &str, max: usize| format!("echo {} {secret}", pad.repeat(max - part - 6));
+                let gist = |said: String| claude("Bash", &json!({"command": said, "description": said})).unwrap();
+                let row = gist(said("x", MAX_LINE));
+                clear(row.line(None));
+                clear(row.note().unwrap());
+                // What is kept, its spaces then as one: far shorter than any cut.
+                clear(gist(said(" ", MAX_GIST)).line(None));
+                clear(gist(said("x", MAX_GIST)).command().unwrap());
+            }
+        }
+        // One run of hex longer than a token: its end alone goes.
+        assert_eq!(cut_whole(&"a".repeat(200), 100).len(), 37);
     }
 
     #[test]

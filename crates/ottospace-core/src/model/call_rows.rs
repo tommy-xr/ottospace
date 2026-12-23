@@ -6,11 +6,12 @@ use serde::Serialize;
 
 use super::{Action, Effect, Kind, Model, PaneId, web};
 use crate::ax_web::same_address;
+use crate::gist::{MAX_LINE, cut_whole};
 use crate::layout::Axis;
 use crate::sessions::Found;
 use crate::talk::Subject;
 use crate::tasks::{Group, State, TaskId};
-use crate::transcript::{Call, Entry, Item, clean, cut};
+use crate::transcript::{Call, Entry, Item, clean};
 
 /// A message's other end has no conversation to open here.
 pub const NOT_HERE: &str = "That session is not one of your repositories', or is hidden";
@@ -142,7 +143,7 @@ impl Opened {
             Opened::File { path, .. } => crate::gist::path_line(path, repo),
             Opened::Web { url, .. } => crate::secrets::hide(&clean(url)),
         };
-        cut(&line, crate::gist::MAX_LINE).to_string()
+        cut_whole(&line, MAX_LINE).to_string()
     }
 }
 
@@ -159,7 +160,7 @@ impl Model {
             Go::Task(id) => {
                 let task = self.tasks.live(id)?;
                 let name = clean(task.shown_name(self.briefing.names));
-                let label = format!("Filed “{}”", cut(&name, crate::gist::MAX_LINE));
+                let label = format!("Filed “{}”", cut_whole(&name, MAX_LINE));
                 Link { mark: "○", label, said: stands(task.shown()), lit: false, goes: true }
             }
             Go::Setting { key, value } => {

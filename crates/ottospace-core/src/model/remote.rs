@@ -9,6 +9,7 @@ use serde::Serialize;
 use super::{Action, Effect, Kind, Model, Origin, Owner, PaneId};
 use crate::chat_page::{Icon, Look, ProofRow, proof_rows};
 use crate::compose;
+use crate::gist;
 use crate::talk::Subject;
 use crate::tasks::{Group, State, TaskId};
 use crate::transcript::{self, Call, Entry, Notice};
@@ -251,7 +252,7 @@ pub enum Line {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Did {
     /// A command's description, else what it touched; e.g. `Run the tests`, `src/form.rs`,
-    /// `Opened out/report.html`.
+    /// `Opened out/report.html`, `docs/list: rust gpui`.
     pub words: String,
     /// The command under them.
     pub code: Option<String>,
@@ -263,17 +264,6 @@ pub struct Did {
     pub removed: usize,
     /// How long it took, `41s`; null while it runs, or unknown.
     pub took: Option<String>,
-}
-
-/// `line` with no part of a word its cut (`gist::MAX_LINE`) crossed: half a pass would go unfound
-/// by what hides whole ones.
-fn whole_words(line: String) -> String {
-    // The cut stops at a character: up to 3 bytes short.
-    if line.len() + 3 < crate::gist::MAX_LINE {
-        return line;
-    }
-    let kept = line.rsplit_once(' ').map_or("", |(kept, _)| kept);
-    format!("{kept} …")
 }
 
 /// The most characters of a call's output a device is given: its start.
@@ -521,27 +511,30 @@ impl Model {
 
     /// What the call `item` did, `None`: not a call. `proofs`: its conversation's (`proof_rows`).
     fn did(&self, item: &transcript::Item, repo: Option<&str>, proofs: &[(u64, ProofRow)]) -> Option<Did> {
-        let Entry::Tool { tool, label, gist, .. } = &item.entry else { return None };
+        let Entry::Tool { tool, gist, .. } = &item.entry else { return None };
         let place = repo.and_then(|repo| self.memory_place(repo));
         let shut = |_| false;
+        // The agent's own words: a proof's summary, a task's name.
+        let said =
+            |words: &str| gist::cut_whole(&crate::secrets::hide(&transcript::clean(words)), gist::MAX_LINE).to_string();
         // `still`: a running call has no time, a clock a device would read stopped.
         let look =
             Look { group_open: &shut, row_open: &shut, drilled: None, repo, place, now: 0, calm: true, still: true };
         let row = crate::chat_page::call_row(item, &look)?;
         let words = if let Some((_, proof)) = proofs.iter().find(|(id, _)| *id == item.id) {
             let verdict = proof.verdict.as_ref().map(|verdict| format!("{verdict} · ")).unwrap_or_default();
-            format!("Evidence: {verdict}{}", proof.label)
+            said(&format!("Evidence: {verdict}{}", proof.label))
         } else if let Some(link) = self.call_link(item, repo) {
-            link.label
-        } else if gist.is_none() && tool == label {
-            // An MCP tool's label is its name again.
-            transcript::clean(tool)
+            said(&link.label)
+        } else if gist.as_ref().is_some_and(|gist| gist.kind == gist::Kind::Argument) && tool != "Skill" {
+            // An argument alone does not say what was done with it.
+            format!("{}: {}", row.tool, row.words)
         } else {
             row.words
         };
         Some(Did {
-            words: whole_words(words),
-            code: row.code.map(whole_words),
+            words,
+            code: row.code,
             mono: row.mono,
             icon: row.icon,
             background: row.background,
@@ -1036,6 +1029,10 @@ mod tests {
         assert_eq!(ran.took, None, "it runs");
         let mcp = call("mcp__docs__list", "docs/list", serde_json::json!({ "page": 2 }));
         assert_eq!((mcp.words.as_str(), mcp.icon), ("docs/list", Icon::Tool), "its name once");
+        let find = call("mcp__docs__find", "docs/find", serde_json::json!({ "query": "rust gpui" }));
+        assert_eq!(find.words, "docs/find: rust gpui", "its argument alone would not say what it did");
+        let skill = call("Skill", "Skill", serde_json::json!({ "skill": "land" }));
+        assert_eq!((skill.words.as_str(), skill.icon), ("land", Icon::Skill));
         // A key the command says is hidden, and one its cut crosses leaves no part.
         let key = "sk-ant-api03-abcdefghijklmnopqrstuvwx";
         let hid = call("Bash", "Bash", serde_json::json!({ "command": format!("curl -H 'x-api-key: {key}'") }));
@@ -1044,6 +1041,66 @@ mod tests {
         let long = format!("echo {} {pass}", "x".repeat(crate::gist::MAX_LINE - 20));
         let cut = call("Bash", "Bash", serde_json::json!({ "command": long }));
         assert!(cut.words.ends_with("x …") && !cut.words.contains("0123"), "{cut:?}");
+    }
+
+    #[test]
+    fn a_call_of_ottospaces_own_says_what_it_did() {
+        let mut m = asking();
+        let key = "sk-ant-api03-abcdefghijklmnopqrstuvwx";
+        let filed = m.tasks.add(format!("Drop {key}"), 1, State::Running);
+        m.evidence.add(crate::evidence::Proof {
+            task: 1,
+            n: 1,
+            kind: crate::evidence::Kind::Tests,
+            summary: format!("Passed with {key}"),
+            name: "run.log".into(),
+            file: "1-run.log".into(),
+            commit: None,
+            dirty: false,
+            tree: None,
+            at: 1,
+            created: None,
+            subject: None,
+            role: None,
+            verdict: None,
+            text: None,
+        });
+        // As Codex says them: no gist, its label its name again.
+        let mut call = |tool: &str, input: &str, reply: &str| {
+            let id = tool.to_string();
+            let start = Event::ToolStart {
+                id: id.clone(),
+                parent: None,
+                tool: tool.into(),
+                station: crate::activity::Station::Mcp,
+                label: tool.into(),
+                detail: transcript::Text::new(input),
+                diff: None,
+                gist: None,
+            };
+            m.chats[0].transcript.fold(start, 2);
+            let output = Some(transcript::Text::new(reply));
+            m.chats[0].transcript.fold(Event::ToolEnd { id, failed: false, output }, 3);
+            m.chats[0].transcript.fold(Event::Text { text: transcript::Text::new("and so on") }, 4);
+            let talk = m.remote_conversation(1).unwrap();
+            let last = talk.entries.iter().rev().find_map(|line| match line {
+                Line::Tool { did, .. } => Some(did.words.clone()),
+                _ => None,
+            });
+            last.expect("a call")
+        };
+        assert_eq!(call("docs/list", "{}", ""), "docs/list", "its name once");
+        let note = r#"{"scope":"general","key":"build","note":"use --locked"}"#;
+        assert_eq!(call(crate::memory::TOOL, note, ""), "Remembered · General");
+        // The agent's own words, their keys hidden.
+        assert_eq!(
+            call("ottospace_task/task_new", "{}", &format!(r#"{{"ok":true,"task":{{"id":{filed}}}}}"#)),
+            "Filed “Drop [hidden]"
+        );
+        assert_eq!(
+            call(crate::evidence::TOOL, "{}", r#"{"ok":true,"evidence":{"n":1}}"#),
+            "Evidence: Passed with [hidden]"
+        );
     }
 
     const ALL: Grants = Grants { read: true, answer: true, start: true, control: true };
