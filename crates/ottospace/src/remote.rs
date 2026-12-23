@@ -660,7 +660,7 @@ mod tests {
 
     #[test]
     fn a_pass_the_cut_crosses_is_hidden_whole_before_it() {
-        use ottospace_core::model::remote::{MAX_CALL_OUTPUT, ToolCall};
+        use ottospace_core::model::remote::{Did, MAX_CALL_OUTPUT, ToolCall};
         let dir = crate::pass::minted_dir("remote-cut");
         let live = crate::pass::Live::mint_in(dir.as_ref()).unwrap();
         let (pass, token) = (live.pass().hex(), "ab".repeat(32));
@@ -668,6 +668,16 @@ mod tests {
             tool: "Bash".into(),
             label: "cat".into(),
             state: ottospace_core::transcript::Call::Done,
+            did: Did {
+                words: "cat".into(),
+                code: None,
+                mono: true,
+                icon: ottospace_core::chat_page::Icon::Shell,
+                background: false,
+                added: 0,
+                removed: 0,
+                took: None,
+            },
             sub: false,
             // The secret starts 10 characters before the cut.
             output: Some(format!("{}{secret} and more", "x".repeat(MAX_CALL_OUTPUT - 10))),
