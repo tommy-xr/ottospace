@@ -498,7 +498,7 @@ impl Model {
                 tool: tool.clone(),
                 label: label.clone(),
                 state: state.with(*task),
-                did: self.did(item, repo, &[])?,
+                did: self.did(&chat.subject, item, repo, &[])?,
                 sub: parent.is_some(),
                 // As the drawer's open row: escapes out, credential-shaped lines hidden.
                 output: output.as_ref().map(|output| transcript::details(output.text())),
@@ -509,8 +509,14 @@ impl Model {
         Some(ToolCalls { task, group, title: found.title.clone(), calls })
     }
 
-    /// What the call `item` did, `None`: not a call. `proofs`: its conversation's (`proof_rows`).
-    fn did(&self, item: &transcript::Item, repo: Option<&str>, proofs: &[(u64, ProofRow)]) -> Option<Did> {
+    /// What the call `item` of `subject`'s conversation did, `None`: not a call. `proofs`: its conversation's (`proof_rows`).
+    fn did(
+        &self,
+        subject: &Subject,
+        item: &transcript::Item,
+        repo: Option<&str>,
+        proofs: &[(u64, ProofRow)],
+    ) -> Option<Did> {
         let Entry::Tool { tool, gist, .. } = &item.entry else { return None };
         let place = repo.and_then(|repo| self.memory_place(repo));
         let shut = |_| false;
@@ -522,7 +528,7 @@ impl Model {
             let verdict = proof.verdict.as_ref().map(|verdict| format!("{verdict} · ")).unwrap_or_default();
             let label = crate::secrets::hide(&transcript::clean(&proof.label));
             format!("Evidence: {verdict}{}", gist::cut_shown(&label))
-        } else if let Some(link) = self.call_link(item, repo) {
+        } else if let Some(link) = self.call_link(subject, item, repo) {
             link.label
         } else if gist.as_ref().is_some_and(|gist| gist.kind == gist::Kind::Argument)
             && !["Skill", crate::memory::TOOL].contains(&tool.as_str())
@@ -591,7 +597,7 @@ impl Model {
                 // A sub-agent's own calls are its view's, not the conversation's.
                 Entry::Tool { parent: Some(_), .. } => None,
                 Entry::Tool { tool, label, state, task, .. } => self
-                    .did(items[at], repo, &proofs)
+                    .did(&chat.subject, items[at], repo, &proofs)
                     .map(|did| Line::Tool { tool: tool.clone(), label: label.clone(), state: state.with(*task), did }),
                 Entry::Note { text, .. } => Some(Line::Note { text: text.text().to_string() }),
                 Entry::AutoDenied { tool, label, .. } => {
