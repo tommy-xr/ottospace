@@ -25,7 +25,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(url) = args.first() else {
         eprintln!(
-            "usage: ottospace-remote-client <http://host:port/v1/token> [all|get|answer|allow|input|message|stop|send-now|snooze|task|voice|events] ..."
+            "usage: ottospace-remote-client <http://host:port/v1/token> [all|get|answer|input|message|stop|send-now|snooze|task|voice|events] ..."
         );
         return ExitCode::from(2);
     };
@@ -41,11 +41,6 @@ fn main() -> ExitCode {
         [] | ["all"] => all(&client),
         ["get", path] => show(&client, path),
         ["answer", task, ticket, run, answers] => answer(&client, task, ticket, run, answers),
-        ["allow", task, ticket, run] => {
-            let number = |s: &str| s.parse::<u64>().unwrap_or(0);
-            let body = json!({ "ticket": number(ticket), "run": number(run) });
-            print_reply(client.post(&format!("cards/{task}/allow"), &body))
-        }
         ["input", pane, text] => {
             print_reply(client.post(&format!("terminals/{pane}/input"), &json!({ "text": unescape(text) })))
         }

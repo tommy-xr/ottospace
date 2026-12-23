@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{Context, Window};
 use ottospace_core::features::Feature;
-use ottospace_core::model::remote::{Grants, Refused, ToolCalls};
+use ottospace_core::model::remote::{Grants, Permission, Refused, ToolCalls};
 use ottospace_core::talk::Subject;
 use ottospace_core::{Action, Effect, Origin, compose, settings};
 use ottospace_remote::server::{Ask, Call, Config, Reply, Server};
@@ -427,7 +427,7 @@ impl Workspace {
             } })),
             // The names a new task's `repo` takes, as the box's `>` picker lists them.
             Ask::Tasks => ok(json!({ "tasks": model.remote_tasks(), "repos": model.remote_repos() })),
-            Ask::Cards => ok(json!({ "cards": model.remote_cards(), "permissions": model.remote_permissions() })),
+            Ask::Cards => ok(json!({ "cards": model.remote_cards(), "permissions": self.remote_permissions() })),
             Ask::Status => ok(json!(model.remote_status(&self.status_usage))),
             // As read for the Repos section: the device's read runs no gh.
             Ask::Prs => ok(json!({ "repos": model.remote_prs() })),
@@ -482,6 +482,9 @@ impl Workspace {
             Ask::Allow { task, ticket, run } => {
                 if let Err(why) = model.remote_allow_check(task, ticket, run) {
                     return refused(why);
+                }
+                if self.remote_permissions().iter().any(|asked| asked.task == task && asked.cut) {
+                    return refused(Refused::Cut);
                 }
                 // Checked again as it is carried out, as an answer.
                 let effects =
@@ -554,6 +557,17 @@ impl Workspace {
                 model.remote_brief(task, crate::now_ms()).map_or(refused(Refused::NotFound), |b| ok(json!(b)))
             }
         }
+    }
+
+    /// The calls waiting to be allowed. One whose request the replies' gate would hide a part of
+    /// (`hidden`) is `cut`: a device allows only what it was shown whole.
+    fn remote_permissions(&self) -> Vec<Permission> {
+        let token = self.remote.running.as_ref().map_or("", |running| running.token.as_str());
+        let mut asked = self.model.remote_permissions();
+        for permission in &mut asked {
+            permission.cut |= hidden(&permission.detail, token) != permission.detail;
+        }
+        asked
     }
 
     /// Task `task`'s workspace (`Model::remote_workspace`) with each tab's title as its header
