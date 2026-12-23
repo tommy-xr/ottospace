@@ -56,6 +56,8 @@ main() {
     git rebase upstream/main || die "conflict: resolve it, git rebase --continue, then run this again"
   fi
 
+  # The shell links CEF at target/cef, a link this makes.
+  scripts/web-bundle --cef
   cargo test --locked -p ottospace-core -p ottospace-agents -p ottospace-remote
   cargo test --locked -p ottospace --bins
 
