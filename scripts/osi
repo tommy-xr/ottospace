@@ -30,7 +30,7 @@ has_label='([.labels[].name] | index("'"$build_label"'") != null | tostring)'
 marker="# ottospace-installer"
 # Bump on every change to this file: an install replaces an older installed osi with the one
 # its build carries, never with an older or equal one.
-OSI_VERSION=9
+OSI_VERSION=10
 # The oldest macOS the app runs on (LSMinimumSystemVersion).
 min_macos=15
 
