@@ -201,10 +201,22 @@ An entry, by `kind`:
 |---|---|
 | `user` | `text` |
 | `assistant` | `text`, `streaming` |
-| `tool` | `tool`, `label`, `state` (`running`, `done`, `failed`) |
+| `tool` | `tool`, `label`, `state` (`running`, `done`, `failed`), and what it did (below) |
 | `tools` | `group`, `title`, `calls`, `running`, `failed`: a run of calls as one row; its calls by `group` (below) |
 | `note` | `text` |
 | `notice` | `notice` |
+
+What a call did, as its row on the Mac says it, credential-shaped parts hidden:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `words` | string | A command's description, else what it touched: a path, a search, `Opened out/report.html`. Another tool's is its first short argument: show `tool` with it |
+| `code` | string or null | The command under them, its first line |
+| `mono` | bool | `words` is a command itself |
+| `icon` | string | `shell`, `read`, `edit`, `search`, `web`, `agent`, `skill`, `tool`, `ask` |
+| `background` | bool | A background shell |
+| `added`, `removed` | number | An edit's lines |
+| `took` | string or null | `41s`; null while it runs, or unknown |
 
 `GET tasks/<id>/conversation/tools/<group>` (`read`): one `tools` row's calls, as the drawer's
 open group lists them. No topic of its own: `conversation/<task>` moves with its calls. `404`: no
@@ -213,7 +225,7 @@ such task, or no group starts there now (the conversation was read anew): read i
 | Field | Type | Meaning |
 |---|---|---|
 | `task`, `group`, `title` | | As the row's |
-| `calls[].tool`, `calls[].label`, `calls[].state` | | As a `tool` entry's |
+| `calls[].tool`, `calls[].label`, `calls[].state`, `calls[].words` and the rest | | As a `tool` entry's |
 | `calls[].sub` | bool | A sub-agent's call |
 | `calls[].output` | string or null | The first 400 characters of what it gave back, as the drawer shows it (escapes out, credential-shaped lines, passes and the token hidden before the cut); null: none kept (only a command's is) |
 | `calls[].output_cut` | bool | It gave back more |

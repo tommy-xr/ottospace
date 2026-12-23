@@ -1181,7 +1181,7 @@ fn icon(tool: &str, gist: Option<&Gist>, edits: bool) -> Icon {
     }
 }
 
-fn call_row(item: &Item, look: &Look) -> Option<CallRow> {
+pub(crate) fn call_row(item: &Item, look: &Look) -> Option<CallRow> {
     let Entry::Tool { parent, tool, label, detail, state, task, diff, gist, output, .. } = &item.entry else {
         return None;
     };

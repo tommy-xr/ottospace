@@ -7,6 +7,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use serde::Serialize;
 
 use super::{Action, Effect, Kind, Model, Origin, Owner, PaneId};
+use crate::chat_page::{Icon, Look, ProofRow, proof_rows};
 use crate::compose;
 use crate::talk::Subject;
 use crate::tasks::{Group, State, TaskId};
@@ -227,6 +228,8 @@ pub enum Line {
         tool: String,
         label: String,
         state: Call,
+        #[serde(flatten)]
+        did: Did,
     },
     /// `group`: what `remote_tool_calls` reads its calls by.
     Tools {
@@ -242,6 +245,35 @@ pub enum Line {
     Notice {
         notice: Notice,
     },
+}
+
+/// What a call did, as its row on the Mac says it (`chat_page::CallRow`): its secrets hidden.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Did {
+    /// A command's description, else what it touched; e.g. `Run the tests`, `src/form.rs`,
+    /// `Opened out/report.html`.
+    pub words: String,
+    /// The command under them.
+    pub code: Option<String>,
+    /// `words` is a command itself.
+    pub mono: bool,
+    pub icon: Icon,
+    pub background: bool,
+    pub added: usize,
+    pub removed: usize,
+    /// How long it took, `41s`; null while it runs, or unknown.
+    pub took: Option<String>,
+}
+
+/// `line` with no part of a word its cut (`gist::MAX_LINE`) crossed: half a pass would go unfound
+/// by what hides whole ones.
+fn whole_words(line: String) -> String {
+    // The cut stops at a character: up to 3 bytes short.
+    if line.len() + 3 < crate::gist::MAX_LINE {
+        return line;
+    }
+    let kept = line.rsplit_once(' ').map_or("", |(kept, _)| kept);
+    format!("{kept} …")
 }
 
 /// The most characters of a call's output a device is given: its start.
@@ -261,6 +293,8 @@ pub struct ToolCall {
     pub tool: String,
     pub label: String,
     pub state: Call,
+    #[serde(flatten)]
+    pub did: Did,
     /// A sub-agent's call, under the call before it that is not.
     pub sub: bool,
     /// What it gave back, as the drawer shows it (`transcript::details`); null: none kept (only
@@ -462,7 +496,7 @@ impl Model {
     /// (`ToolCalls::cut`); `None`: no such task, or no group starts there now (read the
     /// conversation again).
     pub fn remote_tool_calls(&self, task: TaskId, group: u64) -> Option<ToolCalls> {
-        self.tasks.get(task)?;
+        let repo = self.tasks.get(task)?.repo.as_deref();
         let chat = self.chat(&Subject::Task(task))?;
         // A preview (`settle_preview`) is nothing said yet.
         let items = transcript::drawn(chat.transcript.items().filter(|_| !chat.transcript.preview).collect());
@@ -474,6 +508,7 @@ impl Model {
                 tool: tool.clone(),
                 label: label.clone(),
                 state: state.with(*task),
+                did: self.did(item, repo, &[])?,
                 sub: parent.is_some(),
                 // As the drawer's open row: escapes out, credential-shaped lines hidden.
                 output: output.as_ref().map(|output| transcript::details(output.text())),
@@ -484,9 +519,41 @@ impl Model {
         Some(ToolCalls { task, group, title: found.title.clone(), calls })
     }
 
+    /// What the call `item` did, `None`: not a call. `proofs`: its conversation's (`proof_rows`).
+    fn did(&self, item: &transcript::Item, repo: Option<&str>, proofs: &[(u64, ProofRow)]) -> Option<Did> {
+        let Entry::Tool { tool, label, gist, .. } = &item.entry else { return None };
+        let place = repo.and_then(|repo| self.memory_place(repo));
+        let shut = |_| false;
+        // `still`: a running call has no time, a clock a device would read stopped.
+        let look =
+            Look { group_open: &shut, row_open: &shut, drilled: None, repo, place, now: 0, calm: true, still: true };
+        let row = crate::chat_page::call_row(item, &look)?;
+        let words = if let Some((_, proof)) = proofs.iter().find(|(id, _)| *id == item.id) {
+            let verdict = proof.verdict.as_ref().map(|verdict| format!("{verdict} · ")).unwrap_or_default();
+            format!("Evidence: {verdict}{}", proof.label)
+        } else if let Some(link) = self.call_link(item, repo) {
+            link.label
+        } else if gist.is_none() && tool == label {
+            // An MCP tool's label is its name again.
+            transcript::clean(tool)
+        } else {
+            row.words
+        };
+        Some(Did {
+            words: whole_words(words),
+            code: row.code.map(whole_words),
+            mono: row.mono,
+            icon: row.icon,
+            background: row.background,
+            added: row.added,
+            removed: row.removed,
+            took: row.time,
+        })
+    }
+
     /// Task `task`'s conversation; `None`: no such task.
     pub fn remote_conversation(&self, task: TaskId) -> Option<Conversation> {
-        self.tasks.get(task)?;
+        let repo = self.tasks.get(task)?.repo.as_deref();
         let Some(chat) = self.chat(&Subject::Task(task)) else {
             let queued = self.remote_waiting(None, task);
             // A queue read back after a restart is held (`new_chat`).
@@ -497,6 +564,7 @@ impl Model {
         };
         let items = transcript::drawn(chat.transcript.items().collect());
         let groups = transcript::groups(&items, |_| false);
+        let proofs = proof_rows(self, task, &chat.transcript);
         let mut entries = Vec::new();
         let mut at = 0;
         while at < items.len() {
@@ -529,9 +597,9 @@ impl Model {
                 }
                 // A sub-agent's own calls are its view's, not the conversation's.
                 Entry::Tool { parent: Some(_), .. } => None,
-                Entry::Tool { tool, label, state, task, .. } => {
-                    Some(Line::Tool { tool: tool.clone(), label: label.clone(), state: state.with(*task) })
-                }
+                Entry::Tool { tool, label, state, task, .. } => self
+                    .did(items[at], repo, &proofs)
+                    .map(|did| Line::Tool { tool: tool.clone(), label: label.clone(), state: state.with(*task), did }),
                 Entry::Note { text, .. } => Some(Line::Note { text: text.text().to_string() }),
                 Entry::AutoDenied { tool, label, .. } => {
                     Some(Line::Note { text: format!("Denied without asking: {tool} {label}") })
@@ -931,8 +999,51 @@ mod tests {
         // No group starts there, or no such task.
         assert_eq!(m.remote_tool_calls(1, group + 1000), None);
         assert_eq!(m.remote_tool_calls(2, *group), None);
+        // What each did, as its row on the Mac: a command with no description is its own words.
+        assert_eq!((read.calls[1].did.words.as_str(), read.calls[1].did.mono), ("cargo test", true));
+        assert_eq!((read.calls[1].did.icon, read.calls[1].did.took.as_deref()), (Icon::Shell, Some("0s")));
         let json = serde_json::to_value(&read).unwrap();
+        assert_eq!(json["calls"][1]["words"], "cargo test", "beside its state, not under a key");
         assert_eq!((&json["calls"][1]["state"], &json["calls"][0]["sub"]), (&"failed".into(), &false.into()));
+    }
+
+    #[test]
+    fn a_lone_call_says_what_it_did() {
+        let mut m = asking();
+        let mut call = |tool: &str, label: &str, input: serde_json::Value| {
+            let start = Event::ToolStart {
+                id: "a".into(),
+                parent: None,
+                tool: label.into(),
+                station: crate::activity::Station::Other,
+                label: label.into(),
+                detail: transcript::Text::new(&input.to_string()),
+                diff: None,
+                gist: crate::gist::claude(tool, &input),
+            };
+            m.chats[0].transcript.fold(start, 2);
+            m.chats[0].transcript.fold(Event::Text { text: transcript::Text::new("and so on") }, 3);
+            let talk = m.remote_conversation(1).unwrap();
+            let last = talk.entries.iter().rev().find_map(|line| match line {
+                Line::Tool { did, .. } => Some(did.clone()),
+                _ => None,
+            });
+            last.expect("a call")
+        };
+        let ran =
+            call("Bash", "Bash", serde_json::json!({ "command": "cargo test\nls", "description": "Run the tests" }));
+        assert_eq!((ran.words.as_str(), ran.code.as_deref(), ran.mono), ("Run the tests", Some("cargo test …"), false));
+        assert_eq!(ran.took, None, "it runs");
+        let mcp = call("mcp__docs__list", "docs/list", serde_json::json!({ "page": 2 }));
+        assert_eq!((mcp.words.as_str(), mcp.icon), ("docs/list", Icon::Tool), "its name once");
+        // A key the command says is hidden, and one its cut crosses leaves no part.
+        let key = "sk-ant-api03-abcdefghijklmnopqrstuvwx";
+        let hid = call("Bash", "Bash", serde_json::json!({ "command": format!("curl -H 'x-api-key: {key}'") }));
+        assert!(!hid.words.contains(key), "{hid:?}");
+        let pass = "0123456789abcdef".repeat(2);
+        let long = format!("echo {} {pass}", "x".repeat(crate::gist::MAX_LINE - 20));
+        let cut = call("Bash", "Bash", serde_json::json!({ "command": long }));
+        assert!(cut.words.ends_with("x …") && !cut.words.contains("0123"), "{cut:?}");
     }
 
     const ALL: Grants = Grants { read: true, answer: true, start: true, control: true };
