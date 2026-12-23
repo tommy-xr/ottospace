@@ -323,6 +323,7 @@ fn refused(why: Refused) -> Reply {
         Refused::NotFound => said(404, "not found"),
         Refused::Stale => said(409, "stale: the card is no longer the one asked"),
         Refused::Invalid => said(422, "the answers do not fit the card's questions"),
+        Refused::Cut => said(409, "too long to show a device whole: allow it on the Mac"),
         Refused::Empty => said(400, "no text"),
         Refused::Terminal => said(409, "its conversation runs in a terminal: type there"),
         Refused::NoAgent => said(409, "its agent cannot start here: its session is at work elsewhere"),
@@ -426,7 +427,7 @@ impl Workspace {
             } })),
             // The names a new task's `repo` takes, as the box's `>` picker lists them.
             Ask::Tasks => ok(json!({ "tasks": model.remote_tasks(), "repos": model.remote_repos() })),
-            Ask::Cards => ok(json!({ "cards": model.remote_cards() })),
+            Ask::Cards => ok(json!({ "cards": model.remote_cards(), "permissions": model.remote_permissions() })),
             Ask::Status => ok(json!(model.remote_status(&self.status_usage))),
             // As read for the Repos section: the device's read runs no gh.
             Ask::Prs => ok(json!({ "repos": model.remote_prs() })),
@@ -474,6 +475,19 @@ impl Workspace {
                 let effects = self.dispatch(answer, Origin::Remote(grants), window, cx);
                 match effects.iter().any(|effect| matches!(effect, Effect::AgentAnswers { .. })) {
                     true => ok(json!({ "answered": true })),
+                    false => refused(Refused::Stale),
+                }
+            }
+            Ask::Allow { .. } if !grants.control => said(403, "allowing is off: set remote.control in the settings"),
+            Ask::Allow { task, ticket, run } => {
+                if let Err(why) = model.remote_allow_check(task, ticket, run) {
+                    return refused(why);
+                }
+                // Checked again as it is carried out, as an answer.
+                let effects =
+                    self.dispatch(Action::RemoteAllow { task, ticket, run }, Origin::Remote(grants), window, cx);
+                match effects.iter().any(|effect| matches!(effect, Effect::AgentAnswer { .. })) {
+                    true => ok(json!({ "allowed": true })),
                     false => refused(Refused::Stale),
                 }
             }

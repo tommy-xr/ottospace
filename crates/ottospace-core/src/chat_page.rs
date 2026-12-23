@@ -729,7 +729,7 @@ fn tool_icon(tool: &str) -> Icon {
 }
 
 /// What a card asks to do, as a verb: `Run a shell command`, `Edit auth.rs`, `Use mcp__x__y`.
-fn card_what(tool: &str, request: &str) -> String {
+pub(crate) fn card_what(tool: &str, request: &str) -> String {
     let file = || {
         let path = request.trim();
         let name = path.rsplit('/').next().filter(|name| !name.is_empty() && !name.contains(' ')).unwrap_or("a file");
