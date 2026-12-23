@@ -10,7 +10,7 @@ pub enum Route {
     Machine,
     /// `GET tasks`: the inbox.
     Tasks,
-    /// `GET cards`: the question cards waiting, in ⌘J's order.
+    /// `GET cards`: the question cards waiting, in ⌘J's order, and the calls waiting to be allowed.
     Cards,
     /// `GET prs`: each listed repository's pull requests, as the app last read them.
     Prs,
@@ -40,6 +40,8 @@ pub enum Route {
     Events { since: Option<u64>, epoch: Option<String> },
     /// `POST cards/<task>/answer` `{"ticket": 7, "answers": [[0], [1, 2]]}`.
     Answer { task: u32 },
+    /// `POST cards/<task>/allow` `{"ticket": 7, "run": 2}`: the call its agent asks about, once.
+    Allow { task: u32 },
     /// `POST terminals/<pane>/input` `{"text": "ls\r"}`.
     Input { pane: u32 },
     /// `POST tasks/<id>/message` `{"text": "rebase it"}`: to its agent, as its composer sends.
@@ -114,6 +116,7 @@ pub fn route(method: &str, target: &str, token: &str) -> Result<Route, u16> {
         ["events"] => (Route::Events { since: number("since")?, epoch: param("epoch").map(String::from) }, false),
         ["status"] => (Route::Status, false),
         ["cards", task, "answer"] => (Route::Answer { task: id(task)? }, true),
+        ["cards", task, "allow"] => (Route::Allow { task: id(task)? }, true),
         ["terminals", pane, "input"] => (Route::Input { pane: id(pane)? }, true),
         ["tasks", task, "message"] => (Route::Message { task: id(task)? }, true),
         ["tasks", task, "stop"] => (Route::Stop { task: id(task)? }, true),
@@ -206,6 +209,7 @@ mod tests {
             Ok(Route::TaskChangesFile { task: 3, path: "../x".into() })
         );
         assert_eq!(r("POST", "/v1/tok/cards/3/answer"), Ok(Route::Answer { task: 3 }));
+        assert_eq!(r("POST", "/v1/tok/cards/3/allow"), Ok(Route::Allow { task: 3 }));
         assert_eq!(r("POST", "/v1/tok/terminals/5/input"), Ok(Route::Input { pane: 5 }));
         assert_eq!(r("POST", "/v1/tok/tasks/3/message"), Ok(Route::Message { task: 3 }));
         assert_eq!(r("POST", "/v1/tok/tasks/3/stop"), Ok(Route::Stop { task: 3 }));
@@ -244,6 +248,7 @@ mod tests {
         assert_eq!(route("POST", "/v1/tok/voice?tasks=1", "tok"), Ok(Route::Voice { task: None }));
         assert_eq!(route("GET", "/v1/tok/events?since=x", "tok"), Err(400));
         assert_eq!(route("GET", "/v1/tok/cards/3/answer", "tok"), Err(405));
+        assert_eq!(route("GET", "/v1/tok/cards/3/allow", "tok"), Err(405));
         assert_eq!(route("GET", "/v1/tok/changes?since=x", "tok"), Err(400));
         assert_eq!(route("POST", "/v1/tok/prs", "tok"), Err(405));
         assert_eq!(route("GET", "/v1/nope/prs", "tok"), Err(404));

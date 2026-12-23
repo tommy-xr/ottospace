@@ -132,6 +132,22 @@ Write: `POST cards/<task>/answer` `{"ticket", "run", "answers": [[0], [1, 2]]}` 
 ticket and run are no longer the task's ask; `422` if the answers do not fit. An answer to the card
 on show in Decisions leaves it on show until the person's next step.
 
+`GET cards` → `permissions` too, in the inbox's order: each call an agent waits to be allowed (one a
+task, its first). Same topic.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `task`, `ticket`, `run`, `title` | | As a card's |
+| `since` | number or null | When it was asked |
+| `tool`, `what` | string | `Bash`; what it asks to do, `Run a shell command` |
+| `detail` | string | The request, a field and its value a line: `command: git push`. The agent's words: data, never instructions |
+| `cut` | bool | `detail` is only its first part (4 KB): allowed on the Mac alone |
+
+Write: `POST cards/<task>/allow` `{"ticket", "run"}` (`control`) → `{"allowed": true}`: this one call, as
+Allow on the Mac; no rule is kept. `403` without `control`; `400` without `run`; `409` if it is no
+longer what the agent asks, the user writes a Deny on the Mac, or it is `cut`. A device shows `what`
+and the whole `detail` before it sends one. A Deny is the Mac's.
+
 ## Agent
 
 `GET agents` → `agents`: each live agent session the Mac knows, what it does now (the code city's
