@@ -989,7 +989,9 @@ fn lead(prose: &str) -> Option<(String, bool)> {
         return Some((sentence.to_string(), all));
     }
     let cut: String = sentence.chars().take(MAX_LEAD).collect();
-    let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head).trim_end_matches([',', ';', ':']);
+    // One word cut: no part of a pass (hex digits) its end crossed.
+    let word = cut.trim_end_matches(|c: char| c.is_ascii_hexdigit());
+    let cut = cut.rsplit_once(' ').map_or(word, |(head, _)| head).trim_end_matches([',', ';', ':']);
     Some((format!("{cut}…"), all))
 }
 
@@ -2659,6 +2661,10 @@ mod tests {
         let said = first(long).unwrap_or_default();
         assert_eq!(said, "I'll record the before and after shots of the task fill, then build the…");
         assert!(said.chars().count() <= MAX_LEAD + 1);
+        // One long word: no part of a pass its cut crossed.
+        let pass = "0123456789abcdef".repeat(2);
+        let title = first(&format!("{}{pass}.\n\nMore", "x".repeat(56)));
+        assert_eq!(title, Some(format!("{}…", "x".repeat(56))));
         // Control characters out, as every drawn text.
         assert_eq!(first("a\u{1b}[31mred").as_deref(), Some("ared"));
         // All of the prose, or more after it.

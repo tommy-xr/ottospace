@@ -18,6 +18,8 @@ const KEYS: &[&str] = &[
     "bearer",
     "credential",
     "private-key",
+    "private_key",
+    "privatekey",
 ];
 
 /// Well-known token prefixes: GitHub, GitLab, npm, OpenAI and others, Stripe, Slack, AWS access
