@@ -556,7 +556,7 @@ custom headers.
   live task pass (`pass::hide`, as the control socket's): a pass an agent quotes, a tab's title,
   the Mac's draft, a screen, each read `[hidden]`.
 - **Grants**: `read`, `answer` (a card, or a message to a task's agent) and `start` (a new
-  task, its agent started), always; `control` (type into a task's terminal) only with
+  task, its agent started), always; `control` (type into a task's terminal, or allow a call its agent asks about, once) only with
   `remote.control: true`, default false, where §4 has it on. Telling an agent that asks nothing
   (`bypassPermissions`, started so or switched to it, or an armed routine's run that asks for it)
   is as strong as a shell: a message to one, or a start of one, needs `control` too (`403`), and
@@ -688,7 +688,7 @@ says its `text` beside the error, so the device keeps the words.
 |---|---|
 | `GET machine` | `{"protocol":"dev-1","grants":{"read":true,"answer":true,"start":true,"control":false}}` |
 | `GET tasks` | The Tasks inbox in its order; `repos`, the names a new task's `repo` takes |
-| `GET cards` | The question cards waiting, in ⌘J's order, each with its questions |
+| `GET cards` | The question cards waiting, in ⌘J's order, each with its questions; `permissions`, the calls waiting to be allowed |
 | `GET status` | The status bar's agent counts, the cards waiting and the Mac's load: counts only |
 | `GET prs` | Each listed repository's pull requests as the app last read them (Repos' read): never read for the device |
 | `GET agents` | Each live agent session, a task's or none's: what it does now, as the code city's icon |
@@ -703,6 +703,7 @@ says its `text` beside the error, so the device keeps the words.
 | `GET changes?since=<seq>&wait=<ms>&epoch=<epoch>` | The topics changed after `since`, once one has or `wait` (25 s at most) passed |
 | `GET events?since=<seq>&epoch=<epoch>` | The WebSocket (`Upgrade: websocket`): after `hello`, the topics changed after `since` |
 | `POST cards/<task>/answer` `{"ticket":7,"run":2,"answers":[[0],[1,2]]}` | Each question's picked options. `{"answered":true}` |
+| `POST cards/<task>/allow` `{"ticket":7,"run":2}` | The call its agent asks about, allowed once (`control`). `{"allowed":true}` |
 | `POST terminals/<pane>/input` `{"text":"ls\r"}` | Typed into the terminal (`control`). `{"typed":true}` |
 | `POST tasks/<id>/message` `{"text":"and run the tests"}` | To its agent, as its composer's ↵ (`answer`). `{"sent":true}` |
 | `POST tasks/<id>/queue/send` | Its queued messages now, as its Send now (`answer`). `{"sent":true,"count":2,"stopped":false}`: `count` went as one; `stopped`, the turn stopped for them. `409` nothing to send |

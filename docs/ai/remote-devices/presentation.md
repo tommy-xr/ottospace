@@ -52,8 +52,8 @@ and four presses on the headset and in ⌘J alike.
    So for a runner whose spec has `structured.asks` (Claude Code's `AskUserQuestion`), the line
    adds "ask each decision as a question with options: at most 8 questions of 8 options, no two
    questions alike" (`ask::MAX_QUESTIONS`, `MAX_OPTIONS`; past them, or with a question repeated,
-   the form is refused and becomes a permission card, which the dev transport's `GET cards` does
-   not list and a device answers only with `control`). A runner without (Codex today: `asks: None`) gets "numbered
+   the form is refused and becomes a permission card, which the dev transport's `GET cards`
+   lists under `permissions` and a device allows only with `control`). A runner without (Codex today: `asks: None`) gets "numbered
    options, one per line, answered by their numbers" instead. Asked by capability, never by name.
 
 4. **Blocks the device draws** (§ Rendered blocks): a reply's fenced block of a kind in
