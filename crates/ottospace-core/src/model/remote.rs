@@ -15,8 +15,8 @@ use crate::transcript::{self, Call, Entry, Notice};
 mod status;
 
 /// What a device may do. `read`: the views below; `answer`: a question card, or a message to a
-/// task's agent; `start`: a new task, its agent started; `control`: type into a terminal (as
-/// strong as a shell as the user).
+/// task's agent; `start`: a new task, its agent started; `control`: type into a terminal, or allow
+/// a call an agent asks about (each as strong as a shell as the user).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Grants {
     pub read: bool,
@@ -27,7 +27,7 @@ pub struct Grants {
 
 /// Why a device's other action is refused.
 pub const REFUSED: &str = "a remote device may only read, answer a question card, message, stop or snooze a task, \
-                           start a task, or type in a terminal with control";
+                           start a task, or, with control, type in a terminal or allow a call once";
 /// Why a remote action from the user, a client or a timer is refused.
 pub const REMOTES_ALONE: &str = "only a remote device sends a remote action";
 
@@ -36,6 +36,7 @@ pub fn sent_by_devices(action: &Action) -> bool {
     matches!(
         action,
         Action::RemoteAnswer { .. }
+            | Action::RemoteAllow { .. }
             | Action::RemoteInput { .. }
             | Action::RemoteMessage { .. }
             | Action::RemoteStop { .. }
@@ -61,7 +62,7 @@ pub fn refusal(action: &Action, origin: Origin) -> Option<&'static str> {
                 None
             }
             Action::RemoteTask { .. } if grants.start => None,
-            Action::RemoteInput { .. } if grants.control => None,
+            Action::RemoteInput { .. } | Action::RemoteAllow { .. } if grants.control => None,
             Action::RemoteCity { .. } | Action::RemoteRoutines if grants.read => None,
             _ => Some(REFUSED),
         },
@@ -79,6 +80,8 @@ pub enum Refused {
     Stale,
     /// The answers do not fit the card's questions.
     Invalid,
+    /// The request is longer than a device is shown: only the Mac shows it whole.
+    Cut,
     /// A message with no words.
     Empty,
     /// The task's conversation runs in a terminal: type there.
@@ -142,6 +145,26 @@ pub struct Card {
     pub title: String,
     pub since: u64,
     pub questions: Vec<Question>,
+}
+
+/// A call an agent waits to be allowed: what a device with `control` allows once.
+#[derive(Clone, Debug, PartialEq, Hash, Serialize)]
+pub struct Permission {
+    pub task: TaskId,
+    /// As a `Card`'s: an Allow names both.
+    pub ticket: u64,
+    pub run: u64,
+    /// Its task's title.
+    pub title: String,
+    /// When it was asked (ms since 1970), if known.
+    pub since: Option<u64>,
+    pub tool: String,
+    /// What it asks to do, as a verb: `Run a shell command`.
+    pub what: String,
+    /// The request: a field and its value a line (`command: git push`).
+    pub detail: String,
+    /// `detail` is only its first part: allowed on the Mac alone.
+    pub cut: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -413,6 +436,28 @@ impl Model {
         self.cards_waiting().into_iter().filter_map(card).collect()
     }
 
+    /// The calls the tasks' agents wait to be allowed, in the inbox's order: each agent's first card,
+    /// if it is no question.
+    pub fn remote_permissions(&self) -> Vec<Permission> {
+        let permission = |(_, task): (Group, &crate::tasks::Task)| {
+            let subject = Subject::Task(task.id);
+            let chat = self.chat(&subject).filter(|chat| chat.transcript.live)?;
+            let card = chat.transcript.cards.front().filter(|card| card.ask.is_none())?;
+            Some(Permission {
+                task: task.id,
+                ticket: card.ticket,
+                run: chat.run,
+                title: self.named(&subject),
+                since: card.asked,
+                tool: transcript::clean(&card.tool),
+                what: crate::chat_page::card_what(&card.tool, &card.request()),
+                detail: card.detail.text().to_string(),
+                cut: card.cut,
+            })
+        };
+        self.task_inbox().into_iter().filter_map(permission).collect()
+    }
+
     /// The calls of task `task`'s `tools` row `group` (`Line::Tools::group`), their outputs whole
     /// (`ToolCalls::cut`); `None`: no such task, or no group starts there now (read the
     /// conversation again).
@@ -560,7 +605,7 @@ impl Model {
         let cards = self.remote_cards();
         let mut topics = vec![
             ("tasks".to_string(), hash(&(self.remote_tasks(), self.remote_repos()))),
-            ("cards".into(), hash(&cards)),
+            ("cards".into(), hash(&(&cards, self.remote_permissions()))),
             ("status".into(), self.remote_status_topic(cards.len())),
             ("prs".into(), hash(&self.remote_prs())),
             ("agents".into(), hash(&self.remote_agents())),
@@ -599,6 +644,17 @@ impl Model {
         let waits = chat.transcript.live && chat.run == run && chat.front_is(ticket) && !chat.deny;
         let form = chat.form().filter(|_| waits).ok_or(Refused::Stale)?;
         if form.panes.is_empty() && form.fits(answers) { Ok(()) } else { Err(Refused::Invalid) }
+    }
+
+    /// Whether a device's Allow of the call task `task`'s agent asks about in `ticket` of its run `run`
+    /// would be taken. A cut request is not, though shown whole on the Mac: the device was not.
+    pub fn remote_allow_check(&self, task: TaskId, ticket: u64, run: u64) -> Result<(), Refused> {
+        self.tasks.live(task).ok_or(Refused::NotFound)?;
+        let chat = self.chat(&Subject::Task(task)).ok_or(Refused::Stale)?;
+        // While the user writes a Deny's words, the card is theirs.
+        let waits = chat.transcript.live && chat.run == run && chat.front_is(ticket) && !chat.deny;
+        let card = chat.transcript.cards.front().filter(|card| waits && card.ask.is_none()).ok_or(Refused::Stale)?;
+        if card.cut { Err(Refused::Cut) } else { Ok(()) }
     }
 
     /// Whether a device's message `text` to task `task`'s agent would be taken: sent, or queued
@@ -730,6 +786,18 @@ impl Model {
                 let Some((_, answers)) = chat.transcript.reply_with(&answers, now) else { return };
                 effects.push(Effect::AgentAnswers { task: subject.clone(), ticket, answers });
                 self.end_snooze(&subject);
+                self.chat_state(&subject);
+            }
+            Action::RemoteAllow { task, ticket, run } => {
+                if self.remote_allow_check(task, ticket, run).is_err() {
+                    return;
+                }
+                let (subject, now) = (Subject::Task(task), self.now);
+                let Some(chat) = self.chat_mut(&subject) else { return };
+                if chat.transcript.answer(true, now).is_none() {
+                    return;
+                }
+                effects.push(Effect::AgentAnswer { task: subject.clone(), ticket, allow: true, message: None });
                 self.chat_state(&subject);
             }
             Action::RemoteInput { pane, text } => {
@@ -1006,6 +1074,60 @@ mod tests {
         // Again: the card is gone.
         assert_eq!(m.remote_answer_check(1, 7, 0, &[vec![2], vec![0, 1]]), Err(Refused::Stale));
         assert_eq!(m.update(answer(vec![vec![2], vec![0, 1]]).sent_by(Origin::Remote(ALL))), vec![]);
+    }
+
+    /// Task 1's agent asks to run `git push`, ticket 7; `cut`: the first part of a longer request.
+    fn permitting(cut: bool) -> Model {
+        let mut m = asking();
+        let card = m.chat_mut(&Subject::Task(1)).unwrap().transcript.cards.front_mut().unwrap();
+        (card.tool, card.ask, card.cut) = ("Bash".into(), None, cut);
+        card.detail = transcript::Text::new("command: git push\ncwd: /code/app");
+        m
+    }
+
+    #[test]
+    fn a_device_with_control_allows_a_call_once() {
+        let allow = |ticket, run| Action::RemoteAllow { task: 1, ticket, run };
+        let mut m = permitting(false);
+        assert!(m.remote_cards().is_empty(), "no question");
+        let asked = m.remote_permissions();
+        assert_eq!((asked.len(), asked[0].ticket, asked[0].cut), (1, 7, false));
+        assert_eq!((&*asked[0].what, &*asked[0].detail), ("Run a shell command", "command: git push\ncwd: /code/app"));
+        // `control` alone allows it; another ticket or run is stale, and answers fit no call.
+        let answer_only = Origin::Remote(Grants { control: false, ..ALL });
+        assert_eq!(refusal(&allow(7, 0), answer_only), Some(REFUSED));
+        assert_eq!(refusal(&allow(7, 0), Origin::User), Some(REMOTES_ALONE));
+        assert_eq!(m.update(allow(7, 0).sent_by(answer_only)), vec![]);
+        for (ticket, run) in [(6, 0), (7, 1)] {
+            assert_eq!(m.remote_allow_check(1, ticket, run), Err(Refused::Stale));
+            assert_eq!(m.update(allow(ticket, run).sent_by(Origin::Remote(ALL))), vec![]);
+        }
+        assert_eq!(m.remote_allow_check(9, 7, 0), Err(Refused::NotFound));
+        assert_eq!(m.update(answer(vec![vec![0]]).sent_by(Origin::Remote(ALL))), vec![]);
+        // While the user writes a Deny's words on the Mac, it is theirs.
+        m.chat_mut(&Subject::Task(1)).unwrap().deny = true;
+        assert_eq!(m.remote_allow_check(1, 7, 0), Err(Refused::Stale));
+        m.chat_mut(&Subject::Task(1)).unwrap().deny = false;
+        let before = m.remote_digest();
+        let effects = m.update(allow(7, 0).sent_by(Origin::Remote(ALL)));
+        let task = Subject::Task(1);
+        assert_eq!(effects, vec![Effect::AgentAnswer { task, ticket: 7, allow: true, message: None }]);
+        assert!(m.remote_permissions().is_empty());
+        assert_ne!(before[1], m.remote_digest()[1], "the cards topic moves");
+        assert_eq!(m.update(allow(7, 0).sent_by(Origin::Remote(ALL))), vec![], "once");
+    }
+
+    #[test]
+    fn a_device_allows_no_question_and_no_call_it_was_shown_a_part_of() {
+        let mut m = asking();
+        assert!(m.remote_permissions().is_empty());
+        assert_eq!(m.remote_allow_check(1, 7, 0), Err(Refused::Stale));
+        m = permitting(true);
+        // Shown whole on the Mac since: still not to the device.
+        m.chat_mut(&Subject::Task(1)).unwrap().transcript.expand();
+        assert!(m.remote_permissions()[0].cut);
+        assert_eq!(m.remote_allow_check(1, 7, 0), Err(Refused::Cut));
+        assert_eq!(m.update(Action::RemoteAllow { task: 1, ticket: 7, run: 0 }.sent_by(Origin::Remote(ALL))), vec![]);
     }
 
     #[test]

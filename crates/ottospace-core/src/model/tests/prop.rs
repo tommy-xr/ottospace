@@ -3069,6 +3069,14 @@ const MAKERS: &[Make] = &[
         let run = if g.rng.below(4) == 0 { run.saturating_sub(1) } else { run };
         Action::RemoteAnswer { task, ticket, run, answers }
     },
+    // A device's Allow: of the first card of a task's agent (a question's too), or a stray one.
+    |g| {
+        let (task, card) = (g.task(), g.card());
+        let chat = g.m.chat(&Subject::Task(task));
+        let (first, run) = chat.map_or((None, 0), |chat| (chat.transcript.cards.front().map(|c| c.ticket), chat.run));
+        let ticket = if g.rng.one_in(4) { card } else { first.unwrap_or(card) };
+        Action::RemoteAllow { task, ticket, run: if g.rng.one_in(4) { run.saturating_sub(1) } else { run } }
+    },
     |g| Action::RemoteInput { pane: g.pane(), text: g.rng.pick(&["ls\r", "\u{3}", ""]).to_string() },
     // A device's message to a task's agent (or a stray one), and its new task from a line.
     |g| Action::RemoteMessage {
@@ -7827,6 +7835,7 @@ impl Run {
             && matches!(
                 action,
                 Action::RemoteAnswer { .. }
+                    | Action::RemoteAllow { .. }
                     | Action::RemoteMessage { .. }
                     | Action::RemoteStop { .. }
                     | Action::RemoteSendNow { .. }
@@ -9138,6 +9147,10 @@ impl Run {
                     // Or its stop of the turn, or its queue sent now.
                     let device = matches!(origin, Origin::Remote(grants) if grants.answer)
                         && matches!(&action, Action::RemoteAnswer { task: t, .. } | Action::RemoteMessage { task: t, .. } | Action::RemoteStop { task: t } | Action::RemoteSendNow { task: t } if Subject::Task(*t) == *task);
+                    // Or its Allow of the call its agent asks about, with `control`.
+                    let device = device
+                        || matches!(origin, Origin::Remote(grants) if grants.control)
+                            && matches!(&action, Action::RemoteAllow { task: t, .. } if Subject::Task(*t) == *task);
                     // Or Ask's message to it: the user's own words, or ↵ on the dispatcher's proposal.
                     let device = device || asks(task);
                     // Or its queue's next, a device's that waited for the start, now it has started, or

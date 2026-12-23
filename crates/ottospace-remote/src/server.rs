@@ -57,6 +57,12 @@ pub enum Ask {
         run: u64,
         answers: Vec<Vec<usize>>,
     },
+    /// The call a task's agent asks about, allowed once. `{"allowed": true}`.
+    Allow {
+        task: u32,
+        ticket: u64,
+        run: u64,
+    },
     /// Text typed into a terminal, as keys.
     Input {
         pane: u32,
@@ -465,6 +471,10 @@ fn respond(route: Route, body: &[u8], shared: &Shared) -> Vec<u8> {
             Some(ask) => read(ask),
             None => http::error(400),
         },
+        Route::Allow { task } => match json.as_ref().and_then(|v| allow(task, v)) {
+            Some(ask) => read(ask),
+            None => http::error(400),
+        },
         Route::Input { pane } => match json.as_ref().and_then(|v| input(pane, v)) {
             Some(ask) => read(ask),
             None => http::error(400),
@@ -571,6 +581,11 @@ fn answer(task: u32, body: &Value) -> Option<Ask> {
     let answers = body.get("answers")?.as_array()?;
     let picks = |q: &Value| q.as_array()?.iter().map(|o| o.as_u64().map(|o| o as usize)).collect::<Option<Vec<_>>>();
     Some(Ask::Answer { task, ticket, run, answers: answers.iter().map(picks).collect::<Option<Vec<_>>>()? })
+}
+
+/// `{"ticket": 7, "run": 2}`.
+fn allow(task: u32, body: &Value) -> Option<Ask> {
+    Some(Ask::Allow { task, ticket: body.get("ticket")?.as_u64()?, run: body.get("run")?.as_u64()? })
 }
 
 /// `{"text": "ls\r"}`.

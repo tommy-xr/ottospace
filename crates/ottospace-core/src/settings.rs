@@ -1034,8 +1034,8 @@ pub struct Remote {
     /// `["utun4"]` (a tailnet). None: loopback alone.
     #[serde(default)]
     pub interfaces: Vec<String>,
-    /// A device may type into a task's terminals: as strong as a shell as you, to anyone on the
-    /// network who has the token. Default: false.
+    /// A device may type into a task's terminals, and allow a call an agent asks about, once: as
+    /// strong as a shell as you, to anyone on the network who has the token. Default: false.
     #[serde(default)]
     pub control: Option<bool>,
 }
