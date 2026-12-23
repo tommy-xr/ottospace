@@ -514,19 +514,19 @@ impl Model {
         let Entry::Tool { tool, gist, .. } = &item.entry else { return None };
         let place = repo.and_then(|repo| self.memory_place(repo));
         let shut = |_| false;
-        // The agent's own words: a proof's summary, a task's name.
-        let said =
-            |words: &str| gist::cut_whole(&crate::secrets::hide(&transcript::clean(words)), gist::MAX_LINE).to_string();
         // `still`: a running call has no time, a clock a device would read stopped.
         let look =
             Look { group_open: &shut, row_open: &shut, drilled: None, repo, place, now: 0, calm: true, still: true };
         let row = crate::chat_page::call_row(item, &look)?;
         let words = if let Some((_, proof)) = proofs.iter().find(|(id, _)| *id == item.id) {
             let verdict = proof.verdict.as_ref().map(|verdict| format!("{verdict} · ")).unwrap_or_default();
-            said(&format!("Evidence: {verdict}{}", proof.label))
+            let label = crate::secrets::hide(&transcript::clean(&proof.label));
+            format!("Evidence: {verdict}{}", gist::cut_shown(&label))
         } else if let Some(link) = self.call_link(item, repo) {
-            said(&link.label)
-        } else if gist.as_ref().is_some_and(|gist| gist.kind == gist::Kind::Argument) && tool != "Skill" {
+            link.label
+        } else if gist.as_ref().is_some_and(|gist| gist.kind == gist::Kind::Argument)
+            && !["Skill", crate::memory::TOOL].contains(&tool.as_str())
+        {
             // An argument alone does not say what was done with it.
             format!("{}: {}", row.tool, row.words)
         } else {
@@ -1028,6 +1028,10 @@ mod tests {
         assert_eq!((mcp.words.as_str(), mcp.icon), ("docs/list", Icon::Tool), "its name once");
         let find = call("mcp__docs__find", "docs/find", serde_json::json!({ "query": "rust gpui" }));
         assert_eq!(find.words, "docs/find: rust gpui", "its argument alone would not say what it did");
+        let secret = call("mcp__db__open", "db/open", serde_json::json!({ "password": "hunter2" }));
+        assert_eq!(secret.words, "db/open");
+        let note = serde_json::json!({ "scope": "general", "key": "build", "note": "use --locked" });
+        assert_eq!(call("mcp__ottospace_task__agent_memory", crate::memory::TOOL, note).words, "Remembering · General");
         let skill = call("Skill", "Skill", serde_json::json!({ "skill": "land" }));
         assert_eq!((skill.words.as_str(), skill.icon), ("land", Icon::Skill));
         // A key the command says is hidden, and one its cut crosses leaves no part.
@@ -1046,21 +1050,8 @@ mod tests {
         let key = "sk-ant-api03-abcdefghijklmnopqrstuvwx";
         let filed = m.tasks.add(format!("Drop {key}"), 1, State::Running);
         m.evidence.add(crate::evidence::Proof {
-            task: 1,
-            n: 1,
-            kind: crate::evidence::Kind::Tests,
             summary: format!("Passed with {key}"),
-            name: "run.log".into(),
-            file: "1-run.log".into(),
-            commit: None,
-            dirty: false,
-            tree: None,
-            at: 1,
-            created: None,
-            subject: None,
-            role: None,
-            verdict: None,
-            text: None,
+            ..crate::evidence::tests::proof(1, None)
         });
         // As Codex says them: no gist, its label its name again.
         let mut call = |tool: &str, input: &str, reply: &str| {
@@ -1092,7 +1083,7 @@ mod tests {
         // The agent's own words, their keys hidden.
         assert_eq!(
             call("ottospace_task/task_new", "{}", &format!(r#"{{"ok":true,"task":{{"id":{filed}}}}}"#)),
-            "Filed “Drop [hidden]"
+            "Filed “Drop [hidden]”"
         );
         assert_eq!(
             call(crate::evidence::TOOL, "{}", r#"{"ok":true,"evidence":{"n":1}}"#),
