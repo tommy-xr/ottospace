@@ -65,9 +65,14 @@ fn cut_before(text: &str, max: usize, part: fn(char) -> bool) -> &str {
     if kept.len() == text.len() { kept } else { kept.trim_end_matches(part) }
 }
 
-/// Words already hidden, cut for a row: no part of a pass or token (hex digits), hidden later.
+/// `cut`, with no part of a pass or token (hex digits) its end crossed: those are hidden later.
+fn cut_hex(text: &str, max: usize) -> &str {
+    cut_before(text, max, |c| c.is_ascii_hexdigit())
+}
+
+/// Words already hidden, cut for a row.
 pub(crate) fn cut_shown(text: &str) -> &str {
-    cut_before(text, MAX_LINE, |c| c.is_ascii_hexdigit())
+    cut_hex(text, MAX_LINE)
 }
 
 fn kept(text: &str) -> Text {
@@ -163,6 +168,11 @@ fn host(url: &str) -> Option<&str> {
     (!host.is_empty() && !host.starts_with(['.', '-']) && numeric).then_some(host)
 }
 
+/// Whether a URL's host is all there: something follows it.
+fn ended(url: &str) -> bool {
+    url.split_once("://").is_some_and(|(_, rest)| rest.contains(['/', '?', '#']))
+}
+
 impl Gist {
     /// The words before the gist: "Started a subtask:" for a sub-agent, else the tool's label.
     pub fn lead(&self, tool: &str) -> String {
@@ -191,7 +201,7 @@ impl Gist {
                 None => hide(&one_line(what)),
             },
             // No plain host: said first, so a cut URL cannot pass for one that names its host.
-            Kind::Host => match host(what).filter(|_| !self.cut) {
+            Kind::Host => match host(what).filter(|_| !self.cut || ended(what)) {
                 Some(host) => host.to_string(),
                 None => format!("unclear host · {}", one_line(what)),
             },
@@ -257,7 +267,7 @@ impl Gist {
 pub fn output(content: &Value) -> Text {
     let mut out = String::new();
     match content {
-        Value::String(text) => out.push_str(cut(text, MAX_OUTPUT)),
+        Value::String(text) => out.push_str(cut_hex(text, MAX_OUTPUT)),
         Value::Array(blocks) => {
             let texts = blocks.iter().filter(|block| block["type"] == "text" || block["type"] == "input_text");
             for text in texts.filter_map(|block| block["text"].as_str()) {
@@ -267,12 +277,12 @@ pub fn output(content: &Value) -> Text {
                 if !out.is_empty() {
                     out.push('\n');
                 }
-                out.push_str(cut(text, MAX_OUTPUT - out.len().min(MAX_OUTPUT)));
+                out.push_str(cut_hex(text, MAX_OUTPUT - out.len().min(MAX_OUTPUT)));
             }
         }
         _ => {}
     }
-    Text::new(cut(&out, MAX_OUTPUT))
+    Text::new(cut_hex(&out, MAX_OUTPUT))
 }
 
 /// A path as its row shows it, relative to `repo`, only if neither form holds a secret; the short
@@ -352,6 +362,8 @@ mod tests {
                 clear(gist(said("x", MAX_GIST)).command().unwrap());
             }
         }
+        let printed = output(&json!(format!("{}{token}", " ".repeat(MAX_OUTPUT - 16))));
+        assert_eq!(printed.text().trim(), "", "nor in what it printed");
         // Right after one, and a credential of another shape: none of it stays.
         assert_eq!(cut_shown(&format!("{}{token} and so on", " ".repeat(MAX_LINE - 64))).trim(), "");
         let key = "Ab3".repeat(14);
@@ -425,6 +437,9 @@ mod tests {
         // Cut inside a long port: no host from what was kept.
         let long = format!("https://docs.example:{}@files.example/", "0".repeat(MAX_GIST));
         assert!(fetch(&long).starts_with("unclear host · "));
+        // Cut after its host: the host alone, never the query.
+        let long = format!("https://docs.example/?session=hunter2&pad={}", "x".repeat(MAX_GIST));
+        assert_eq!(fetch(&long), "docs.example");
         // Anything a browser could read another way: the URL as written, never a guessed host.
         for url in [
             "https://good.com\\@evil.com/",

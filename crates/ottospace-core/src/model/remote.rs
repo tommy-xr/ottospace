@@ -1031,7 +1031,8 @@ mod tests {
         assert_eq!((mcp.words.as_str(), mcp.icon), ("docs/list", Icon::Tool), "its name once");
         let find = call("mcp__docs__find", "docs/find", serde_json::json!({ "query": "rust gpui" }));
         assert_eq!(find.words, "docs/find: rust gpui", "its argument alone would not say what it did");
-        let secret = call("mcp__db__open", "db/open", serde_json::json!({ "password": "hunter2" }));
+        let secret =
+            call("mcp__db__open", "db/open", serde_json::json!({ "password": "hunter2", "privateKey": "hunter2" }));
         assert_eq!(secret.words, "db/open");
         let note = serde_json::json!({ "scope": "general", "key": "build", "note": "use --locked" });
         assert_eq!(call("mcp__ottospace_task__agent_memory", crate::memory::TOOL, note).words, "Remembering · General");
