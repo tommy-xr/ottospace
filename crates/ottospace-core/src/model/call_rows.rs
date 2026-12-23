@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use super::{Action, Effect, Kind, Model, PaneId, web};
 use crate::ax_web::same_address;
-use crate::gist::{MAX_LINE, cut_whole};
+use crate::gist::cut_shown;
 use crate::layout::Axis;
 use crate::sessions::Found;
 use crate::talk::Subject;
@@ -143,7 +143,7 @@ impl Opened {
             Opened::File { path, .. } => crate::gist::path_line(path, repo),
             Opened::Web { url, .. } => crate::secrets::hide(&clean(url)),
         };
-        cut_whole(&line, MAX_LINE).to_string()
+        cut_shown(&line).to_string()
     }
 }
 
@@ -159,8 +159,8 @@ impl Model {
             // One dismissed since leads nowhere: an ordinary call.
             Go::Task(id) => {
                 let task = self.tasks.live(id)?;
-                let name = clean(task.shown_name(self.briefing.names));
-                let label = format!("Filed “{}”", cut_whole(&name, MAX_LINE));
+                let name = crate::secrets::hide(&clean(task.shown_name(self.briefing.names)));
+                let label = format!("Filed “{}”", cut_shown(&name));
                 Link { mark: "○", label, said: stands(task.shown()), lit: false, goes: true }
             }
             Go::Setting { key, value } => {

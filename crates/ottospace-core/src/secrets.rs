@@ -47,7 +47,7 @@ const PREFIXES: &[&str] = &[
 /// Clients that take a password glued to `-p`: `mysql -phunter2`.
 const GLUED_P: &[&str] = &["mysql", "mysqldump", "mysqladmin", "mariadb"];
 
-fn secret_key(key: &str) -> bool {
+pub(crate) fn secret_key(key: &str) -> bool {
     let key = key.trim_start_matches('-').to_ascii_lowercase();
     !key.is_empty() && KEYS.iter().any(|secret| key.contains(secret))
 }
@@ -58,7 +58,7 @@ fn secret_label(key: &str) -> bool {
 }
 
 /// A token's alphabet.
-fn token_char(c: char) -> bool {
+pub(crate) fn token_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || "+/=_-.".contains(c)
 }
 
