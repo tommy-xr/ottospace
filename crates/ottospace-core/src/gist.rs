@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::diff::shown_path;
-use crate::secrets::{hide, hide_lines};
+use crate::secrets::{hide, hide_lines, secret_key, token_char};
 use crate::transcript::{Text, clean, cut};
 
 /// The most bytes of a command (or any one field) kept.
@@ -59,19 +59,19 @@ pub struct Shape {
     pub note: bool,
 }
 
-/// `cut`, with no part of a pass or token its end may have crossed (32 and 64 hex digits): what
-/// hides those finds whole ones only.
-pub(crate) fn cut_whole(text: &str, max: usize) -> &str {
+/// `cut`, less the run of `part` its end crossed: what hides a secret finds whole ones only.
+fn cut_before(text: &str, max: usize, part: fn(char) -> bool) -> &str {
     let kept = cut(text, max);
-    if kept.len() == text.len() {
-        return kept;
-    }
-    let part = kept.len() - kept.trim_end_matches(|c: char| c.is_ascii_hexdigit()).len();
-    &kept[..kept.len() - part.min(63)]
+    if kept.len() == text.len() { kept } else { kept.trim_end_matches(part) }
+}
+
+/// Words already hidden, cut for a row: no part of a pass or token (hex digits), hidden later.
+pub(crate) fn cut_shown(text: &str) -> &str {
+    cut_before(text, MAX_LINE, |c| c.is_ascii_hexdigit())
 }
 
 fn kept(text: &str) -> Text {
-    Text::new(cut_whole(text, MAX_GIST))
+    Text::new(cut_before(text, MAX_GIST, token_char))
 }
 
 /// A Claude Code call's gist, from its input. `None`: nothing in it to show; the row keeps its label.
@@ -102,8 +102,8 @@ pub fn claude(tool: &str, input: &Value) -> Option<Gist> {
             let short = |key: &&String| {
                 let value = input[key.as_str()].as_str()?.trim();
                 let short = !value.is_empty() && value.chars().nth(MAX_ARG).is_none() && !value.contains('\n');
-                // A credential-shaped value stays in the detail, behind a click.
-                (short && hide(value) == value).then_some(value)
+                // A credential, by its name or its shape, stays in the detail, behind a click.
+                (short && !secret_key(key) && hide(value) == value).then_some(value)
             };
             Some(gist(Kind::Argument, keys.iter().find_map(short)?))
         }
@@ -191,7 +191,7 @@ impl Gist {
                 None => hide(&one_line(what)),
             },
             // No plain host: said first, so a cut URL cannot pass for one that names its host.
-            Kind::Host => match host(what) {
+            Kind::Host => match host(what).filter(|_| !self.cut) {
                 Some(host) => host.to_string(),
                 None => format!("unclear host · {}", one_line(what)),
             },
@@ -201,7 +201,7 @@ impl Gist {
         };
         // A path is hidden as written, in `path_line`.
         let line = if matches!(self.kind, Kind::Path | Kind::Pattern) { line } else { hide(&line) };
-        let shown = cut_whole(&line, MAX_LINE);
+        let shown = cut_shown(&line);
         if shown.len() < line.len() { format!("{shown}…") } else { line }
     }
 
@@ -210,7 +210,7 @@ impl Gist {
     pub fn note(&self) -> Option<String> {
         let note = source(self.note.text());
         let first = note.lines().map(str::trim).find(|line| !line.is_empty())?;
-        Some(cut_whole(&hide(first), MAX_LINE).to_string())
+        Some(cut_shown(&hide(first)).to_string())
     }
 
     /// The model's own words for the call: a command's note, a sub-agent's description.
@@ -352,8 +352,11 @@ mod tests {
                 clear(gist(said("x", MAX_GIST)).command().unwrap());
             }
         }
-        // One run of hex longer than a token: its end alone goes.
-        assert_eq!(cut_whole(&"a".repeat(200), 100).len(), 37);
+        // Right after one, and a credential of another shape: none of it stays.
+        assert_eq!(cut_shown(&format!("{}{token} and so on", " ".repeat(MAX_LINE - 64))).trim(), "");
+        let key = "Ab3".repeat(14);
+        let said = format!("echo {} {key}", " ".repeat(MAX_GIST - 26));
+        assert_eq!(claude("Bash", &json!({"command": said})).unwrap().line(None), "echo …");
     }
 
     #[test]
