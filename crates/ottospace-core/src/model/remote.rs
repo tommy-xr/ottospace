@@ -163,7 +163,7 @@ pub struct Permission {
     pub what: String,
     /// The request: a field and its value a line (`command: git push`).
     pub detail: String,
-    /// `detail` is only its first part: allowed on the Mac alone.
+    /// `detail` is not all of it: allowed on the Mac alone.
     pub cut: bool,
 }
 
@@ -452,7 +452,7 @@ impl Model {
                 tool: transcript::clean(&card.tool),
                 what: crate::chat_page::card_what(&card.tool, &card.request()),
                 detail: card.detail.text().to_string(),
-                cut: card.cut,
+                cut: unshown(card),
             })
         };
         self.task_inbox().into_iter().filter_map(permission).collect()
@@ -654,7 +654,7 @@ impl Model {
         // While the user writes a Deny's words, the card is theirs.
         let waits = chat.transcript.live && chat.run == run && chat.front_is(ticket) && !chat.deny;
         let card = chat.transcript.cards.front().filter(|card| waits && card.ask.is_none()).ok_or(Refused::Stale)?;
-        if card.cut { Err(Refused::Cut) } else { Ok(()) }
+        if unshown(card) { Err(Refused::Cut) } else { Ok(()) }
     }
 
     /// Whether a device's message `text` to task `task`'s agent would be taken: sent, or queued
@@ -856,6 +856,12 @@ impl Model {
             _ => {}
         }
     }
+}
+
+/// A device is not shown all `card` asks: its request is cut, or says nothing (a file change whose
+/// files the runner did not name).
+fn unshown(card: &transcript::Card) -> bool {
+    card.cut || card.detail.text().trim().is_empty()
 }
 
 /// The first message as its parts: its words, the tags taken out (`>app fix it` is `fix it`, `>app`).
@@ -1134,6 +1140,12 @@ mod tests {
         assert!(m.remote_permissions()[0].cut);
         assert_eq!(m.remote_allow_check(1, 7, 0), Err(Refused::Cut));
         assert_eq!(m.update(Action::RemoteAllow { task: 1, ticket: 7, run: 0 }.sent_by(Origin::Remote(ALL))), vec![]);
+        // Nor one that says nothing of what it would do.
+        m = permitting(false);
+        m.chat_mut(&Subject::Task(1)).unwrap().transcript.cards.front_mut().unwrap().detail =
+            transcript::Text::default();
+        assert!(m.remote_permissions()[0].cut);
+        assert_eq!(m.remote_allow_check(1, 7, 0), Err(Refused::Cut));
     }
 
     #[test]

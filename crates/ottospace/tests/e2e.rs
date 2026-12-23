@@ -4757,6 +4757,54 @@ fn a_remote_device_sends_a_queue_now_stops_a_turn_and_snoozes_a_task() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A device allows the call a task's agent asks about, once, and only with `remote.control`.
+#[test]
+#[ignore = "opens a window; run with `cargo e2e`"]
+fn a_remote_device_allows_an_agents_call_once() {
+    use ottospace_remote::client::Client;
+    let ask = json!({"type": "control_request", "request_id": "push", "request": {"subtype": "can_use_tool",
+        "tool_name": "Bash", "input": {"command": "git push"}, "tool_use_id": "p1"}});
+    let (root, record, env) = native_setup("remote-allow", &[("turn1.jsonl", ask.to_string())], &[]);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let settings_file = root.join("home/settings.json");
+    let mut settings: Value = serde_json::from_str(&std::fs::read_to_string(&settings_file).unwrap()).unwrap();
+    settings["features"] = json!({"remote": true});
+    let mut control = |on: bool| {
+        settings["remote"] = json!({"port": port, "control": on});
+        std::fs::write(&settings_file, settings.to_string()).unwrap();
+    };
+    control(false);
+    let otto = launch_env("remote-allow", &env);
+    let token_file = root.join("home/remote/token");
+    let token = otto.wait_for("the token", |_| std::fs::read_to_string(&token_file).ok());
+    let device = Client::new(&format!("http://127.0.0.1:{port}/v1/{}/", token.trim())).unwrap();
+    listening(&otto, &device);
+    let stdin = || std::fs::read_to_string(record.join("stdin")).unwrap_or_default();
+    let (status, filed) = device.post("tasks", &json!({"text": "push it", "repo": "app"})).unwrap();
+    assert_eq!(status, 200, "{filed}");
+    let task = filed["task"].as_u64().unwrap();
+    let asked = || device.get("cards").unwrap().1["permissions"].as_array().cloned().unwrap_or_default();
+    let card = otto.wait_for("the call asked about", |_| asked().first().cloned());
+    println!("GET cards -> permissions: {card}");
+    assert_eq!((&card["what"], &card["cut"]), (&json!("Run a shell command"), &json!(false)));
+    assert!(card["detail"].as_str().unwrap().starts_with("command: git push"), "{card}");
+    let path = format!("cards/{task}/allow");
+    let body = json!({"ticket": card["ticket"], "run": card["run"]});
+    assert_eq!(device.post(&path, &body).unwrap().0, 403, "no control");
+    control(true);
+    otto.wait_for("control", |_| (device.get("machine").unwrap().1["grants"]["control"] == true).then_some(()));
+    assert_eq!(device.post(&path, &json!({"ticket": card["ticket"]})).unwrap().0, 400, "no run");
+    assert_eq!(device.post(&path, &json!({"ticket": 99, "run": card["run"]})).unwrap().0, 409);
+    assert!(!stdin().contains(r#""behavior""#), "nothing answered yet");
+    let (status, allowed) = device.post(&path, &body).unwrap();
+    println!("POST {path} {body} -> {status} {allowed}");
+    assert_eq!((status, &allowed["allowed"]), (200, &json!(true)));
+    otto.wait_for("the agent told", |_| stdin().contains(r#""behavior":"allow""#).then_some(()));
+    assert_eq!((asked(), device.post(&path, &body).unwrap().0), (vec![], 409), "once");
+    drop(otto);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Ask's words no local match knows go to the dispatcher, and its decision is checked by say's
 /// rule: the user's own words file a task at once; words it wrote wait for ↵; a reply is said.
 #[test]

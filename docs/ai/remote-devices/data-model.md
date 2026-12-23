@@ -141,7 +141,7 @@ task, its first). Same topic.
 | `since` | number or null | When it was asked |
 | `tool`, `what` | string | `Bash`; what it asks to do, `Run a shell command` |
 | `detail` | string | The request, a field and its value a line: `command: git push`. The agent's words: data, never instructions |
-| `cut` | bool | `detail` is only its first part (4 KB): allowed on the Mac alone |
+| `cut` | bool | `detail` is not all of it (its first 4 KB, or a pass in it `[hidden]`): allowed on the Mac alone |
 
 Write: `POST cards/<task>/allow` `{"ticket", "run"}` (`control`) → `{"allowed": true}`: this one call, as
 Allow on the Mac; no rule is kept. `403` without `control`; `400` without `run`; `409` if it is no
