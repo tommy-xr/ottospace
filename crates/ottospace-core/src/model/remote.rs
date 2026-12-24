@@ -727,6 +727,13 @@ impl Model {
         Some(Workspace { task, name: self.space_title(&space), focused, panes })
     }
 
+    /// The address (`bare_url`) of web tab `pane` of task `task`'s workspace, if on this Mac: what
+    /// a device with `control` may have served to it.
+    pub fn remote_page(&self, task: TaskId, pane: PaneId) -> Option<String> {
+        let tabs = self.remote_workspace(task)?.panes.into_iter().flat_map(|pane| pane.tabs);
+        tabs.filter(|tab| tab.id == pane).find_map(|tab| tab.url).filter(|url| crate::ax_web::on_this_mac(url))
+    }
+
     /// The terminals of the tasks' workspaces: what a device may watch and, with `control`, type in.
     pub fn remote_terminals(&self) -> Vec<PaneId> {
         let tasks = self.task_inbox().into_iter().map(|(_, task)| task.id);
@@ -1466,6 +1473,26 @@ mod tests {
         }
         let stray = Action::RemoteInput { pane: 999, text: "ls\r".into() };
         assert_eq!(m.update(stray.sent_by(Origin::Remote(ALL))), vec![]);
+    }
+
+    #[test]
+    fn a_device_is_served_only_a_tasks_web_tab_on_this_mac() {
+        let mut m = asking();
+        m.update(Action::TaskGo { id: Some(1) }.sent_by(Origin::User));
+        for url in ["http://localhost:5173/a?token=1", "https://example.com/"] {
+            m.update(Action::WebNew { axis: crate::layout::Axis::Right }.sent_by(Origin::User));
+            m.update(Action::MarkCancel);
+            let pane = m.focused.expect("the web pane");
+            m.update(Action::WebAt { pane, url: url.into() }.sent_by(Origin::System));
+            // From a web pane `WebNew` is its address: from a terminal, another pane.
+            let kind = Kind::Terminal;
+            m.update(Action::Split { axis: crate::layout::Axis::Right, kind }.sent_by(Origin::User));
+        }
+        let tabs: Vec<TabView> = m.remote_workspace(1).unwrap().panes.into_iter().flat_map(|p| p.tabs).collect();
+        let served: Vec<String> = tabs.iter().filter_map(|tab| m.remote_page(1, tab.id)).collect();
+        assert_eq!(served, ["http://localhost:5173/a"], "{tabs:?}");
+        assert_eq!(m.remote_page(1, 999), None);
+        assert!(tabs.iter().all(|tab| m.remote_page(2, tab.id).is_none()), "another task's");
     }
 
     /// The start effect, if any, and the task it starts.

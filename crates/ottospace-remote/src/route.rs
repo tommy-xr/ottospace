@@ -27,6 +27,9 @@ pub enum Route {
     Workspace(u32),
     /// `GET tasks/<id>/city`: its checkout's code city as boxes.
     City(u32),
+    /// `POST tasks/<id>/pages/<pane>`: its web pane's page on this machine, served on a port of its
+    /// own (`server::web`).
+    WebPage { task: u32, pane: u32 },
     /// `GET terminals/<pane>`: one terminal's screen.
     Terminal(u32),
     /// `GET tasks/<id>/changes`: the files its checkout changed from its base.
@@ -104,6 +107,7 @@ pub fn route(method: &str, target: &str, token: &str) -> Result<Route, u16> {
         }
         ["tasks", task, "workspace"] => (Route::Workspace(id(task)?), false),
         ["tasks", task, "city"] => (Route::City(id(task)?), false),
+        ["tasks", task, "pages", pane] => (Route::WebPage { task: id(task)?, pane: id(pane)? }, true),
         ["terminals", pane] => (Route::Terminal(id(pane)?), false),
         ["tasks", task, "brief"] => (Route::Brief(id(task)?), false),
         ["tasks", task, "changes"] => (Route::TaskChanges(id(task)?), false),
@@ -168,7 +172,7 @@ pub(crate) fn decode(text: &str) -> Option<String> {
 }
 
 /// Equal, in a time that does not depend on where they differ.
-fn same(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
 }
 
@@ -193,6 +197,8 @@ mod tests {
         assert_eq!(r("POST", "/v1/tok/tasks/3/conversation/tools/41"), Err(405));
         assert_eq!(r("GET", "/v1/tok/terminals/5"), Ok(Route::Terminal(5)));
         assert_eq!(r("GET", "/v1/tok/tasks/3/city"), Ok(Route::City(3)));
+        assert_eq!(r("POST", "/v1/tok/tasks/3/pages/9"), Ok(Route::WebPage { task: 3, pane: 9 }));
+        assert_eq!(r("GET", "/v1/tok/tasks/3/pages/9"), Err(405));
         assert_eq!(r("GET", "/v1/tok/changes"), Ok(Route::Changes { since: 0, wait_ms: 0, epoch: None }));
         assert_eq!(
             r("GET", "/v1/tok/changes?since=12&wait=99999&epoch=e1"),

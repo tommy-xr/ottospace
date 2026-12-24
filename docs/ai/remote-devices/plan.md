@@ -647,6 +647,14 @@ off; WireGuard carries everything, and only the owner's tailnet devices reach th
 - Rule 7 and §5's "never a web pane's URL": a web tab gives its URL with the query and fragment
   cut (`https://example.com/a?token=1#x` is `https://example.com/a`; `user:pass@` cut too); its
   title is made from that URL's host alone (`https://me:pw@host/a?x#y` is `host`), never the tab's.
+- A web tab's page on this Mac (`http://localhost:5173/`) leaves it on `POST tasks/<id>/pages/<pane>`
+  (`control`: a page may run code, as a terminal does). It is served on a port of its own, on the
+  address the device reached, unencrypted; each request needs the page's key, a cookie its first
+  visit leaves. Only `http:` to loopback, only while the pane shows that server (asked again as
+  requests come, at most every 5 s; a socket already open stays until the next one asks); all of
+  them end when `control` goes off. The page gets its own `Host` and `Origin`, never the key.
+  Cookies are by host, not port: another server on this Mac that the device also opens gets them,
+  as every `localhost` server does from a browser here. A write from another origin is refused.
 - A card's id is its task's: `POST cards/<task>/answer` names the ticket and the run of the agent
   that asked it (`run`: tickets start again in each run) in its body.
 - §5's Session: `GET agents` lists a session no task has (`task` null), with its runner's
@@ -695,6 +703,7 @@ says its `text` beside the error, so the device keeps the words.
 | `GET routines` | Each routine in Routines' order: its schedule, next fire, armed or not, its latest run. Never its file or body |
 | `GET tasks/<id>/conversation` | The task's conversation as the drawer folds it |
 | `GET tasks/<id>/workspace` | Its panes, each a stack of tabs; a terminal tab with its screen |
+| `POST tasks/<id>/pages/<pane>` | Its web tab's page on this Mac, served on a port of its own (`control`). `{"port":52011,"path":"/__ottospace/<key>/"}`: opened on the host the device already has. `422` not `http:` |
 | `GET terminals/<pane>` | A task's terminal's screen |
 | `GET tasks/<id>/brief` | Its summarized name, needs line and brief, as the app holds them |
 | `GET tasks/<id>/changes` | Its checkout's files changed from its base, as the review list reads them |
