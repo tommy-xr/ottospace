@@ -424,7 +424,7 @@ pub fn eval_failed(error: Option<&str>) -> (bool, &'static str) {
 
 /// Whether a page's address is on this Mac (`localhost`, `*.localhost`, `127.x`, `::1`), as a
 /// browser reads it. e.g. `https://localhost:5174/` is; `https://10.0.0.5/` and `https://made.up/` are not.
-fn on_this_mac(url: &str) -> bool {
+pub(crate) fn on_this_mac(url: &str) -> bool {
     is_web(url) && reach(&host_of(url)).0 == Reach::Loopback
 }
 
