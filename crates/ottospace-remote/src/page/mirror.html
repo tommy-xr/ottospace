@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Mirror</title>
+<style>
+  body { margin: 0; background: #09090b; color: #a1a1aa; font: 18px system-ui, sans-serif; overflow: hidden; touch-action: none; user-select: none }
+  #stage { position: fixed; inset: 0 }
+  video { width: 100%; height: 100%; object-fit: contain }
+  #says { position: fixed; left: 0; right: 0; bottom: 16px; text-align: center }
+  #ghost, #mark { position: fixed; display: none; pointer-events: none }
+  #mark { border: 2px solid; border-radius: 4px }
+  #chip { position: fixed; display: none; padding: 1px 6px; border: 1px solid; border-radius: 4px; background: #18181b; color: #fafafa; font-size: 14px }
+</style>
+<div id="stage"><video autoplay muted playsinline></video></div>
+<div id="mark"></div>
+<div id="chip"></div>
+<svg id="ghost" width="28" height="36" viewBox="-1 -1 14 21"><path d="M0 0V16L4 12.5 7 19 9.5 18 6.5 11.5H12Z" stroke="#09090b"/></svg>
+<div id="says">Connecting</div>
+<script src="../../../mirror.js"></script>
+</html>
