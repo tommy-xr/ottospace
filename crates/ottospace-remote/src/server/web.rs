@@ -8,6 +8,7 @@
 
 use std::io::{BufRead, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
 
 use super::*;
 
@@ -201,18 +202,19 @@ fn keep(stream: &TcpStream, number: u64, at: SocketAddr, shared: &Shared) {
 #[cfg(not(unix))]
 fn probed(_: &TcpStream) {}
 
+#[cfg(target_vendor = "apple")]
+const IDLE: libc::c_int = libc::TCP_KEEPALIVE;
+#[cfg(all(unix, not(target_vendor = "apple")))]
+const IDLE: libc::c_int = libc::TCP_KEEPIDLE;
+
 /// The system asks a device silent for half a minute whether it is there, and lets one that does
 /// not answer go: a headset asleep closes nothing, and its page's sockets would hold their places.
 #[cfg(unix)]
 fn probed(stream: &TcpStream) {
     use std::os::fd::AsRawFd;
-    #[cfg(target_vendor = "apple")]
-    let idle = libc::TCP_KEEPALIVE;
-    #[cfg(not(target_vendor = "apple"))]
-    let idle = libc::TCP_KEEPIDLE;
     let options = [
         (libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1),
-        (libc::IPPROTO_TCP, idle, 30),
+        (libc::IPPROTO_TCP, IDLE, 30),
         (libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, 10),
         (libc::IPPROTO_TCP, libc::TCP_KEEPCNT, 2),
     ];
@@ -285,9 +287,11 @@ fn serve(stream: TcpStream, number: u64, at: SocketAddr, shared: &Shared) {
         if io::copy(&mut (&mut reader).take(length), &mut to_server).is_ok_and(|sent| sent == length) {
             // Read on, whatever its server does: its end is how the device going is seen.
             let more = reader.fill_buf().is_ok_and(|more| !more.is_empty());
-            let _ = match more && upgrade && socket.recv_timeout(STALLED).is_ok() {
-                true => io::copy(&mut reader, &mut to_server),
-                false => io::copy(&mut reader, &mut io::sink()),
+            let made = if more && upgrade { socket.recv_timeout(STALLED) } else { Err(Disconnected) };
+            let _ = match made {
+                Ok(()) => io::copy(&mut reader, &mut to_server),
+                Err(Disconnected) => io::copy(&mut reader, &mut io::sink()),
+                Err(Timeout) => Ok(0),
             };
         }
         // The device is gone: a browser never ends its side alone.
@@ -465,7 +469,10 @@ mod tests {
         assert_eq!(set(libc::SOL_SOCKET, libc::SO_KEEPALIVE), 0);
         probed(&stream);
         assert_ne!(set(libc::SOL_SOCKET, libc::SO_KEEPALIVE), 0);
-        assert_eq!([libc::TCP_KEEPINTVL, libc::TCP_KEEPCNT].map(|name| set(libc::IPPROTO_TCP, name)), [10, 2]);
+        assert_eq!(
+            [IDLE, libc::TCP_KEEPINTVL, libc::TCP_KEEPCNT].map(|name| set(libc::IPPROTO_TCP, name)),
+            [30, 10, 2]
+        );
     }
 
     #[test]

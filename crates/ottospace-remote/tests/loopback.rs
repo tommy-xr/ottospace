@@ -837,6 +837,7 @@ fn a_pages_connection_ends_at_its_server_too() {
     // The device's end and the server's, the request's head read.
     let asked = |request: &str| {
         let mut device = TcpStream::connect(("127.0.0.1", port as u16)).unwrap();
+        device.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let request = request.replacen("\r\n", &format!("\r\nCookie: ottospace_page_{port}=k3y\r\n"), 1);
         device.write_all(request.as_bytes()).unwrap();
         let (mut stream, _) = dev.accept().unwrap();
