@@ -521,8 +521,18 @@ impl Model {
         let place = repo.and_then(|repo| self.memory_place(repo));
         let shut = |_| false;
         // `still`: a running call has no time, a clock a device would read stopped.
-        let look =
-            Look { group_open: &shut, row_open: &shut, drilled: None, repo, place, now: 0, calm: true, still: true };
+        let look = Look {
+            group_open: &shut,
+            row_open: &shut,
+            drilled: None,
+            repo,
+            place,
+            elsewhere: self.on_worker(subject),
+            now: 0,
+            calm: true,
+            still: true,
+            win: None,
+        };
         let row = crate::chat_page::call_row(item, &look)?;
         let words = if let Some((_, proof)) = proofs.iter().find(|(id, _)| *id == item.id) {
             let verdict = proof.verdict.as_ref().map(|verdict| format!("{verdict} · ")).unwrap_or_default();
@@ -865,6 +875,7 @@ impl Model {
                     return;
                 }
                 effects.push(Effect::AgentAnswer { task: subject.clone(), ticket, allow: true, message: None });
+                self.end_snooze(&subject);
                 self.chat_state(&subject);
             }
             Action::RemoteInput { pane, text } => {
@@ -1293,6 +1304,16 @@ mod tests {
         assert!(m.remote_permissions().is_empty());
         assert_ne!(before[1], m.remote_digest()[1], "the cards topic moves");
         assert_eq!(m.update(allow(7, 0).sent_by(Origin::Remote(ALL))), vec![], "once");
+    }
+
+    /// As an answer's: the person took the task up again.
+    #[test]
+    fn a_devices_allow_ends_the_tasks_snooze() {
+        let mut m = permitting(false);
+        m.update(Action::RowSnooze { id: 1, until: u64::MAX });
+        assert_eq!(m.tasks.get(1).and_then(|task| task.snoozed_until()), Some(u64::MAX));
+        m.update(Action::RemoteAllow { task: 1, ticket: 7, run: 0 }.sent_by(Origin::Remote(ALL)));
+        assert_eq!(m.tasks.get(1).and_then(|task| task.snoozed_until()), None);
     }
 
     #[test]
