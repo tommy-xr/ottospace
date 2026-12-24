@@ -3,7 +3,7 @@
 //! `Call` the shell answers on its own thread; nothing here touches the model.
 
 use std::io::{self, BufReader, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
@@ -45,6 +45,14 @@ pub enum Ask {
     WebPage {
         task: u32,
         pane: u32,
+    },
+    /// A device's WebRTC offer to watch a task's web pane, and this Mac's address it was made to.
+    /// The reply is the answer, as a browser takes it.
+    Mirror {
+        task: u32,
+        pane: u32,
+        offer: Value,
+        here: IpAddr,
     },
     /// A task's code city, as boxes.
     City(u32),
@@ -161,6 +169,8 @@ pub const TICK: Duration = Duration::from_millis(100);
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the shell may take to answer before the device is told 503.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
+/// A mirror's: its video encoder starts first, slowly on a busy Mac.
+const MIRROR_TIMEOUT: Duration = Duration::from_secs(15);
 /// A call this old is dropped unanswered (`Call::expired`): before the device gives up on it.
 const EXPIRES: Duration = Duration::from_secs(4);
 /// How long a reply (or one socket message) may take to write, all of it: a device that reads
@@ -402,6 +412,16 @@ fn serve(stream: TcpStream, (bound, gone): (SocketAddr, &AtomicBool), shared: &A
             Ok(local) => web::open(task, pane, bound, local, gone, shared),
             Err(_) => http::error(503),
         },
+        Ok(Route::Mirror { task, pane }) => match (out.local_addr(), serde_json::from_slice(&request.body)) {
+            (Ok(local), Ok(offer)) => {
+                match shared.ask_for(Ask::Mirror { task, pane, offer, here: local.ip() }, MIRROR_TIMEOUT) {
+                    Some(Reply::Json(status, body)) => http::response(status, &body.to_string()),
+                    _ => http::error(503),
+                }
+            }
+            (Err(_), _) => http::error(503),
+            (_, Err(_)) => http::error(400),
+        },
         Ok(route) => respond(route, &request.body, shared),
     };
     // Stopped meanwhile (the flag turned off): nothing is answered after.
@@ -535,6 +555,10 @@ fn respond(route: Route, body: &[u8], shared: &Shared) -> Vec<u8> {
         Route::Voice { .. } | Route::Say { .. } => http::error(400),
         // Served by `web::open`.
         Route::WebPage { .. } => http::error(400),
+        // Served above: it takes the connection's address.
+        Route::Mirror { .. } => http::error(400),
+        Route::MirrorPage => http::page("text/html", MIRROR_PAGE),
+        Route::MirrorScript => http::page("text/javascript", MIRROR_SCRIPT),
         Route::Brief(task) => read(Ask::Brief(task)),
         // Static: no `Ask`, nothing of the model.
         Route::Page => http::page("text/html", PAGE),
@@ -545,6 +569,9 @@ fn respond(route: Route, body: &[u8], shared: &Shared) -> Vec<u8> {
 /// The phone's page and script, built in.
 const PAGE: &str = include_str!("page/index.html");
 const SCRIPT: &str = include_str!("page/app.js");
+/// A web pane's mirror: the page a device watches it on.
+const MIRROR_PAGE: &str = include_str!("page/mirror.html");
+const MIRROR_SCRIPT: &str = include_str!("page/mirror.js");
 
 /// `{"error": why}` with its status.
 fn said(status: u16, why: &str) -> Vec<u8> {

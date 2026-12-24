@@ -246,7 +246,12 @@ impl Listener {
         Ok((Running { server, calls: received, token, addrs, missing, control }, failed))
     }
 
-    fn grants(&self) -> Grants {
+    /// Whether it listens on `ip`: a network the user took out of the settings is not.
+    pub(crate) fn on_address(&self, ip: IpAddr) -> bool {
+        self.running.as_ref().is_some_and(|running| running.addrs.iter().any(|addr| addr.ip() == ip))
+    }
+
+    pub(crate) fn grants(&self) -> Grants {
         let control = self.running.as_ref().is_some_and(|running| running.control);
         Grants { read: true, answer: true, start: true, control }
     }
@@ -323,7 +328,7 @@ fn ok(body: Value) -> Reply {
     Reply::Json(200, body)
 }
 
-fn said(status: u16, error: &str) -> Reply {
+pub(crate) fn said(status: u16, error: &str) -> Reply {
     Reply::Json(status, json!({ "error": error }))
 }
 
@@ -341,6 +346,7 @@ fn refused(why: Refused) -> Reply {
         Refused::Full => said(409, "its queue is full"),
         Refused::Done => said(409, "the task is done: open it on the Mac to go on"),
         Refused::Timed => said(409, "the task starts at its time: change it on the Mac"),
+        Refused::Mirror => said(403, "mirrors are off: they need web_mirror and remote.control in the settings"),
         Refused::Idle => said(409, "no turn runs"),
         Refused::Unqueued => said(409, "nothing to send now: no queue, a card waits, or its agent does not run"),
         Refused::Unsendable => said(409, "it cannot be sent now: its advice says why"),
@@ -370,11 +376,29 @@ impl Workspace {
                 Ask::NewTask { .. } => self.remote_file(call),
                 Ask::TaskChanges(_) | Ask::TaskChangesFile { .. } => self.remote_changes(call),
                 Ask::Say { .. } => self.remote_say(call, window, cx),
+                Ask::Mirror { .. } => self.remote_mirror(call),
                 ask => {
                     let reply = self.remote_reply(ask, window, cx);
                     self.remote.answer(&call.reply, reply);
                 }
             }
+        }
+        self.mirrors_feed();
+    }
+
+    /// A device's offer to watch a web pane, answered from the mirror's own thread. The page is the
+    /// user's, signed in as they are: as typing in a terminal.
+    fn remote_mirror(&mut self, call: Call) {
+        let Ask::Mirror { task, pane, offer, here } = call.ask else { return };
+        let refusal = if let Err(why) = self.model.remote_mirror_check(task, pane, self.remote.grants()) {
+            Some(refused(why))
+        } else {
+            let token = self.remote.running.as_ref().map_or(String::new(), |running| running.token.clone());
+            let seal = move |reply| sealed(reply, &token);
+            self.mirror_start((task, pane), offer, here, call.reply.clone(), seal).err().map(|why| said(409, why))
+        };
+        if let Some(refusal) = refusal {
+            self.remote.answer(&call.reply, refusal);
         }
     }
 
@@ -598,6 +622,7 @@ impl Workspace {
             Ask::NewTask { .. } => said(500, "a new task is filed by `remote_file`"),
             Ask::TaskChanges(_) | Ask::TaskChangesFile { .. } => said(500, "changes are read by `remote_changes`"),
             Ask::Say { .. } => said(500, "words are routed by `remote_say`"),
+            Ask::Mirror { .. } => said(500, "a mirror is started by `remote_mirror`"),
             Ask::Observe => Reply::Digest(self.remote_digest()),
             Ask::Brief(task) => {
                 model.remote_brief(task, crate::now_ms()).map_or(refused(Refused::NotFound), |b| ok(json!(b)))

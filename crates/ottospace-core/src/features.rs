@@ -47,10 +47,11 @@ pub enum Feature {
     FullSpeed,
     Language,
     Factories,
+    WebMirror,
 }
 
 /// Every flag, in the order the docs and the palette list them.
-pub const ALL: [Feature; 17] = [
+pub const ALL: [Feature; 18] = [
     Feature::SideQuestions,
     Feature::Whisper,
     Feature::Remote,
@@ -68,6 +69,7 @@ pub const ALL: [Feature; 17] = [
     Feature::FullSpeed,
     Feature::Language,
     Feature::Factories,
+    Feature::WebMirror,
 ];
 
 /// Flags whose feature is stable now or removed (`REMOVED`): a setting of one is ignored, with a warning.
@@ -160,6 +162,7 @@ impl Feature {
             Feature::FullSpeed => "full_speed",
             Feature::Language => "language",
             Feature::Factories => "factories",
+            Feature::WebMirror => "web_mirror",
         }
     }
 
@@ -181,7 +184,8 @@ impl Feature {
             | Feature::NetworkUsage
             | Feature::FullSpeed
             | Feature::Language
-            | Feature::Factories => Stage::Experimental,
+            | Feature::Factories
+            | Feature::WebMirror => Stage::Experimental,
         }
     }
 
@@ -210,6 +214,7 @@ impl Feature {
             Feature::FullSpeed => "Full speed by priority",
             Feature::Language => "Language servers in the editor",
             Feature::Factories => "Factories",
+            Feature::WebMirror => "Mirror web panes to a device",
         }
     }
 
@@ -276,6 +281,9 @@ impl Feature {
             Feature::Apps => {
                 "Small web pages of your own, each a folder of `~/.ottospace/apps` with an `app.json` and an `index.html`, opened in a pane from the Apps section, in the theme's colours, keeping its data on this Mac, with no network. Made there from a sentence or an HTML file, and changed in the pane; a repository's own are in its `.ottospace/apps` (design: docs/ai/apps/plan.md)"
             }
+            Feature::WebMirror => {
+                "A device with remote.control watches a task's web pane as this Mac draws it, signed in as you are, as live video, the ghost cursor (`ghost_cursor`) over it. It taps and scrolls the page as you do. Encrypted"
+            }
         }
     }
 
@@ -303,6 +311,7 @@ impl Feature {
             Feature::FullSpeed => "feature off: full_speed",
             Feature::Language => "feature off: language",
             Feature::Factories => "feature off: factories",
+            Feature::WebMirror => "feature off: web_mirror",
         }
     }
 }
@@ -440,6 +449,7 @@ mod tests {
             Feature::FullSpeed,
             Feature::Language,
             Feature::Factories,
+            Feature::WebMirror,
         ];
         assert_eq!(Features::default(), Features::all().only(|f| !experimental.contains(&f)), "the previews today");
     }
@@ -475,6 +485,7 @@ mod tests {
                 Feature::FullSpeed,
                 Feature::Language,
                 Feature::Factories,
+                Feature::WebMirror
             ])
         );
         assert_eq!(
@@ -495,10 +506,11 @@ mod tests {
                 .with(Feature::NetworkUsage, true)
                 .with(Feature::FullSpeed, true)
                 .with(Feature::Language, true)
-                .with(Feature::Factories, true),
+                .with(Feature::Factories, true)
+                .with(Feature::WebMirror, true),
             Features::all()
         );
-        let list = " factories,language,full_speed,network_usage,terminal_editor,apps,calls,side_rail,pr_post,pr_threads,change_dots,workers,web_devtools,native_editing,remote,whisper,side_questions ";
+        let list = " web_mirror,factories,language,full_speed,network_usage,terminal_editor,apps,calls,side_rail,pr_post,pr_threads,change_dots,workers,web_devtools,native_editing,remote,whisper,side_questions ";
         assert_eq!(Features::parse_list(list).unwrap(), Features::all());
         assert_eq!(Features::parse_list("").unwrap(), Features(Vec::new()));
         assert_eq!(Features::parse_list("code_city,place_box,whisper").unwrap(), Features(vec![Feature::Whisper]));
@@ -552,7 +564,8 @@ mod tests {
                     ("network_usage", false),
                     ("full_speed", false),
                     ("language", false),
-                    ("factories", false)
+                    ("factories", false),
+                    ("web_mirror", false)
                 ]
             );
             assert_eq!(m.palette.as_ref().map(|p| p.matches()), Some(Vec::new()), "flags, not commands");
@@ -587,7 +600,7 @@ mod tests {
         assert_eq!(wrong("whisper", &yes), None);
         assert_eq!(
             wrong("bookmarks", &yes).unwrap(),
-            "\"bookmarks\" is not a feature: the features are side_questions, whisper, remote, native_editing, web_devtools, workers, change_dots, pr_threads, pr_post, side_rail, calls, apps, terminal_editor, network_usage, full_speed, language, factories"
+            "\"bookmarks\" is not a feature: the features are side_questions, whisper, remote, native_editing, web_devtools, workers, change_dots, pr_threads, pr_post, side_rail, calls, apps, terminal_editor, network_usage, full_speed, language, factories, web_mirror"
         );
         assert_eq!(wrong("whisper", &serde_json::json!("on")).unwrap(), "\"whisper\" must be true or false");
         assert!(retired("tabs", &["tabs"]).unwrap().contains("stable now") && retired("routines", RETIRED).is_some());

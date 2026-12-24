@@ -22,43 +22,84 @@ pub enum Route {
     /// `GET tasks/<id>/conversation`.
     Conversation(u32),
     /// One `tools` row's calls, by its `group`.
-    ToolCalls { task: u32, group: u64 },
+    ToolCalls {
+        task: u32,
+        group: u64,
+    },
     /// `GET tasks/<id>/workspace`: its panes and their tabs, a terminal's screen in each.
     Workspace(u32),
     /// `GET tasks/<id>/city`: its checkout's code city as boxes.
     City(u32),
     /// `POST tasks/<id>/pages/<pane>`: its web pane's page on this machine, served on a port of its
     /// own (`server::web`).
-    WebPage { task: u32, pane: u32 },
+    WebPage {
+        task: u32,
+        pane: u32,
+    },
+    /// `GET tasks/<id>/mirror/<pane>`: the page that watches that web pane (`page/mirror.html`), its
+    /// script, and `POST` there: its WebRTC offer, answered by the shell.
+    MirrorPage,
+    MirrorScript,
+    Mirror {
+        task: u32,
+        pane: u32,
+    },
     /// `GET terminals/<pane>`: one terminal's screen.
     Terminal(u32),
     /// `GET tasks/<id>/changes`: the files its checkout changed from its base.
     TaskChanges(u32),
     /// `GET tasks/<id>/changes/file?path=<percent-encoded>`: one changed file's diff.
-    TaskChangesFile { task: u32, path: String },
+    TaskChangesFile {
+        task: u32,
+        path: String,
+    },
     /// `GET changes?since=<seq>&wait=<ms>&epoch=<epoch>`: the topics changed after `since`, once
     /// one has (or `wait` passed).
-    Changes { since: u64, wait_ms: u64, epoch: Option<String> },
+    Changes {
+        since: u64,
+        wait_ms: u64,
+        epoch: Option<String>,
+    },
     /// `GET events?since=<seq>&epoch=<epoch>`: a WebSocket of the same changes, a terminal's screen
     /// with its own; those after `since` (a snapshot's `seq`) first.
-    Events { since: Option<u64>, epoch: Option<String> },
+    Events {
+        since: Option<u64>,
+        epoch: Option<String>,
+    },
     /// `POST cards/<task>/answer` `{"ticket": 7, "answers": [[0], [1, 2]]}`.
-    Answer { task: u32 },
+    Answer {
+        task: u32,
+    },
     /// `POST cards/<task>/allow` `{"ticket": 7, "run": 2}`: the call its agent asks about, once.
-    Allow { task: u32 },
+    Allow {
+        task: u32,
+    },
     /// `POST messages/<draft>/send`, `POST messages/<draft>/decline` `{"since": 1}`: an agent's
     /// message to another, waiting for the user.
-    Decide { draft: u64, send: bool },
+    Decide {
+        draft: u64,
+        send: bool,
+    },
     /// `POST terminals/<pane>/input` `{"text": "ls\r"}`.
-    Input { pane: u32 },
+    Input {
+        pane: u32,
+    },
     /// `POST tasks/<id>/message` `{"text": "rebase it"}`: to its agent, as its composer sends.
-    Message { task: u32 },
+    Message {
+        task: u32,
+    },
     /// `POST tasks/<id>/stop`: its running turn stopped, as Esc in its conversation.
-    Stop { task: u32 },
+    Stop {
+        task: u32,
+    },
     /// `POST tasks/<id>/queue/send`: its queued messages now, as its Send now.
-    QueueSend { task: u32 },
+    QueueSend {
+        task: u32,
+    },
     /// `POST tasks/<id>/snooze` `{"minutes": 30}`: off the inbox until then.
-    Snooze { task: u32 },
+    Snooze {
+        task: u32,
+    },
     /// `POST tasks` `{"text": "fix the login", "repo": "app"}`: a new task, as the new-task box files it.
     NewTask,
     /// `GET status`: the status bar's counts, the cards waiting and the Mac's load.
@@ -67,10 +108,14 @@ pub enum Route {
     Brief(u32),
     /// `POST voice?task=<id>`: a spoken clip (WAV), its words then a message to task `id`, or
     /// without one a new task. A `task` that is not one id is 400: never a new task by mistake.
-    Voice { task: Option<u32> },
+    Voice {
+        task: Option<u32>,
+    },
     /// `POST say[?propose=1]`: words (JSON) or a clip (WAV) with context, routed on the Mac to a
     /// message, a new task or nothing (`server::say`). `propose`: the decision alone, applied by none.
-    Say { propose: bool },
+    Say {
+        propose: bool,
+    },
     /// `GET /v1/<token>/`: the phone's page (`page/index.html`); its requests are relative to it.
     Page,
     /// `GET app.js`: the page's script.
@@ -108,6 +153,14 @@ pub fn route(method: &str, target: &str, token: &str) -> Result<Route, u16> {
         ["tasks", task, "workspace"] => (Route::Workspace(id(task)?), false),
         ["tasks", task, "city"] => (Route::City(id(task)?), false),
         ["tasks", task, "pages", pane] => (Route::WebPage { task: id(task)?, pane: id(pane)? }, true),
+        ["tasks", task, "mirror", pane] if method == "POST" => {
+            (Route::Mirror { task: id(task)?, pane: id(pane)? }, true)
+        }
+        ["tasks", task, "mirror", pane] => {
+            (id(task)?, id(pane)?);
+            (Route::MirrorPage, false)
+        }
+        ["mirror.js"] => (Route::MirrorScript, false),
         ["terminals", pane] => (Route::Terminal(id(pane)?), false),
         ["tasks", task, "brief"] => (Route::Brief(id(task)?), false),
         ["tasks", task, "changes"] => (Route::TaskChanges(id(task)?), false),
@@ -197,6 +250,9 @@ mod tests {
         assert_eq!(r("POST", "/v1/tok/tasks/3/conversation/tools/41"), Err(405));
         assert_eq!(r("GET", "/v1/tok/terminals/5"), Ok(Route::Terminal(5)));
         assert_eq!(r("GET", "/v1/tok/tasks/3/city"), Ok(Route::City(3)));
+        assert_eq!(r("POST", "/v1/tok/tasks/3/mirror/9"), Ok(Route::Mirror { task: 3, pane: 9 }));
+        assert_eq!(r("GET", "/v1/tok/tasks/3/mirror/9"), Ok(Route::MirrorPage));
+        assert_eq!(r("GET", "/v1/tok/tasks/3/mirror/x"), Err(404));
         assert_eq!(r("POST", "/v1/tok/tasks/3/pages/9"), Ok(Route::WebPage { task: 3, pane: 9 }));
         assert_eq!(r("GET", "/v1/tok/tasks/3/pages/9"), Err(405));
         assert_eq!(r("GET", "/v1/tok/changes"), Ok(Route::Changes { since: 0, wait_ms: 0, epoch: None }));

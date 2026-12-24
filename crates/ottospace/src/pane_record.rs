@@ -66,7 +66,7 @@ enum Job {
 
 /// A page's paint handed to the writer: our copy (`web::Pages::latest` gives no other), written by
 /// no one once made.
-struct PageFrame(core_video::pixel_buffer::CVPixelBuffer);
+pub(crate) struct PageFrame(pub(crate) core_video::pixel_buffer::CVPixelBuffer);
 // SAFETY: a CoreVideo buffer is retained and released from any thread; nothing writes our copy after its paint.
 unsafe impl Send for PageFrame {}
 
@@ -76,6 +76,17 @@ struct Sizes {
     grid: [f64; 2],
     cell: [f64; 2],
     scale: f64,
+}
+
+/// H.264 takes even sides.
+fn even(side: f64) -> usize {
+    (side as usize / 2 * 2).max(2)
+}
+
+/// A video's size for a page of `wide` by `high` pixels: even, its longer side at most `most`.
+pub(crate) fn video_size(wide: usize, high: usize, most: f64) -> (usize, usize) {
+    let fit = (most / wide.max(high).max(1) as f64).min(1.);
+    (even(wide as f64 * fit), even(high as f64 * fit))
 }
 
 impl Workspace {
@@ -203,8 +214,6 @@ impl Workspace {
     }
 
     fn record_open(&mut self, pane: PaneId, task: TaskId, window: &Window) -> Result<Recorder, String> {
-        // H.264 takes even sides.
-        let even = |v: f64| (v as usize / 2 * 2).max(2);
         // A terminal drawn at its grid's size; a page's paints fitted into its first's.
         let (canvas, sizes) = match self.terminals.get(&pane) {
             Some(terminal) => {
@@ -213,9 +222,7 @@ impl Workspace {
             }
             None => {
                 let (first, _) = self.web.latest(pane).ok_or("the page has painted nothing yet")?;
-                let (w, h) = (first.get_width() as f64, first.get_height() as f64);
-                let fit = (VIDEO_MOST / w.max(h).max(1.)).min(1.);
-                ((even(w * fit), even(h * fit)), None)
+                (video_size(first.get_width(), first.get_height(), VIDEO_MOST), None)
             }
         };
         let (dir, n) = self.record_dir(task).ok_or("no folder to keep the video in")?;
