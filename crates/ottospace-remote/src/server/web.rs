@@ -65,7 +65,8 @@ impl Target {
         let (v4, v6) = (IpAddr::from(Ipv4Addr::LOCALHOST), IpAddr::from(Ipv6Addr::LOCALHOST));
         let ips = match self.host.as_str() {
             "[::1]" => vec![v6],
-            host if host == "localhost" || host.ends_with(".localhost") => vec![v4, v6],
+            // In the order Chromium tries them: the same page as the pane's.
+            host if host == "localhost" || host.ends_with(".localhost") => vec![v6, v4],
             host => host.parse::<Ipv4Addr>().ok().filter(Ipv4Addr::is_loopback).map(IpAddr::from).into_iter().collect(),
         };
         ips.into_iter().map(|ip| SocketAddr::new(ip, self.port)).collect()
@@ -90,6 +91,7 @@ pub(super) fn open(
     gone: &AtomicBool,
     shared: &Arc<Shared>,
 ) -> Vec<u8> {
+    let revoked = shared.revoked.load(SeqCst);
     let body = match shared.ask(Ask::WebPage { task, pane }) {
         Some(Reply::Json(200, body)) => body,
         Some(Reply::Json(status, body)) => return http::response(status, &body.to_string()),
@@ -103,8 +105,8 @@ pub(super) fn open(
         http::response(200, &json!({ "port": port, "path": format!("{ENTRY}{key}{path}") }).to_string())
     };
     let mut pages = shared.pages.lock().unwrap_or_else(|e| e.into_inner());
-    // Under the lock `close` takes: none is opened after it.
-    if shared.stop.load(SeqCst) || gone.load(SeqCst) {
+    // Under the lock `close` takes: none is opened after it, nor on a word from before `revoke`.
+    if shared.stop.load(SeqCst) || gone.load(SeqCst) || shared.revoked.load(SeqCst) != revoked {
         return http::error(503);
     }
     let same = |page: &Served| {
@@ -137,7 +139,13 @@ pub(super) fn open(
     reply(at.port(), key)
 }
 
-/// The pages `which` says stop, their connections closed.
+/// Every page stops, one the shell has just allowed too.
+pub(super) fn revoke(shared: &Shared) {
+    shared.revoked.fetch_add(1, SeqCst);
+    close(shared, |_| true);
+}
+
+/// The pages `which` says stop, their connections closed, to the device and to their servers.
 pub(super) fn close(shared: &Shared, which: impl Fn(&Served) -> bool) {
     let mut pages = shared.pages.lock().unwrap_or_else(|e| e.into_inner());
     pages.retain(|page| {
@@ -170,22 +178,54 @@ fn accept(listener: TcpListener, at: SocketAddr, shared: Arc<Shared>, stop: Arc<
             continue;
         }
         let number = shared.opened.fetch_add(1, SeqCst);
-        if let Ok(kept) = stream.try_clone() {
-            shared.open.lock().unwrap_or_else(|e| e.into_inner()).push((number, at, kept));
-        }
+        keep(&stream, number, at, &shared);
         let shared = shared.clone();
         thread::spawn(move || {
             let _ = stream.set_nonblocking(false);
-            serve(stream, at, &shared);
+            probed(&stream);
+            serve(stream, number, at, &shared);
             shared.open.lock().unwrap_or_else(|e| e.into_inner()).retain(|(n, _, _)| *n != number);
             shared.page_connections.fetch_sub(1, SeqCst);
         });
     }
 }
 
+/// `stream` closed with its page (`end`), under its connection's `number`.
+fn keep(stream: &TcpStream, number: u64, at: SocketAddr, shared: &Shared) {
+    if let Ok(kept) = stream.try_clone() {
+        shared.open.lock().unwrap_or_else(|e| e.into_inner()).push((number, at, kept));
+    }
+}
+
+/// Nothing serves a page on Windows yet.
+#[cfg(not(unix))]
+fn probed(_: &TcpStream) {}
+
+/// The system asks a device silent for half a minute whether it is there, and lets one that does
+/// not answer go: a headset asleep closes nothing, and its page's sockets would hold their places.
+#[cfg(unix)]
+fn probed(stream: &TcpStream) {
+    use std::os::fd::AsRawFd;
+    #[cfg(target_vendor = "apple")]
+    let idle = libc::TCP_KEEPALIVE;
+    #[cfg(not(target_vendor = "apple"))]
+    let idle = libc::TCP_KEEPIDLE;
+    let options = [
+        (libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1),
+        (libc::IPPROTO_TCP, idle, 30),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, 10),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPCNT, 2),
+    ];
+    for (level, name, value) in options {
+        let size = size_of_val(&value) as libc::socklen_t;
+        // SAFETY: our open socket, and an int it only reads, of the size told.
+        unsafe { libc::setsockopt(stream.as_raw_fd(), level, name, (&raw const value).cast(), size) };
+    }
+}
+
 /// One request to the page served at `at`, carried to its server and its reply back; a WebSocket
 /// for as long as both ends hold it.
-fn serve(stream: TcpStream, at: SocketAddr, shared: &Shared) {
+fn serve(stream: TcpStream, number: u64, at: SocketAddr, shared: &Shared) {
     let Ok(out) = stream.try_clone() else { return };
     let mut reader = BufReader::new(Timed { stream, until: Some(Instant::now() + READ_TIMEOUT) });
     let refuse = |status: u16| drop(write_reply(&out, &http::error(status)));
@@ -193,6 +233,10 @@ fn serve(stream: TcpStream, at: SocketAddr, shared: &Shared) {
         Ok(request) => request,
         Err(status) => return refuse(status),
     };
+    // No browser sends one over HTTP/1.1, and its end would have to be read for.
+    if request.header("transfer-encoding").is_some() {
+        return refuse(400);
+    }
     let page = |pages: &[Served]| pages.iter().find(|p| p.at == at).map(|p| (p.target.clone(), p.key.clone()));
     let Some((target, key)) = page(&shared.pages.lock().unwrap_or_else(|e| e.into_inner())) else { return refuse(404) };
     let cookie = format!("ottospace_page_{}", at.port());
@@ -214,11 +258,16 @@ fn serve(stream: TcpStream, at: SocketAddr, shared: &Shared) {
     if !brought {
         return refuse(403);
     }
-    if !still_open(at, shared) {
-        return refuse(404);
+    if let Err(status) = still_open(at, shared) {
+        return refuse(status);
     }
     let connect = |addr: &SocketAddr| TcpStream::connect_timeout(addr, CONNECT_TIMEOUT).ok();
     let Some(server) = target.addrs().iter().find_map(connect) else { return refuse(502) };
+    // Kept, then looked: a page closed since takes the server's end too, or is seen gone here.
+    keep(&server, number, at, shared);
+    if page(&shared.pages.lock().unwrap_or_else(|e| e.into_inner())).is_none() {
+        return refuse(404);
+    }
     if write_reply(&server, &carried(&request, &target)).is_err() {
         return refuse(502);
     }
@@ -227,34 +276,45 @@ fn serve(stream: TcpStream, at: SocketAddr, shared: &Shared) {
     let _ = out.set_write_timeout(Some(STALLED));
     let _ = server.set_write_timeout(Some(STALLED));
     let (Ok(mut to_server), Ok(ends)) = (server.try_clone(), out.try_clone()) else { return refuse(502) };
-    // This request's body alone, or a socket's messages: a second request would go unchecked.
-    let open_ended = request.header("upgrade").is_some() || request.header("transfer-encoding").is_some();
+    // This request's body alone, then a socket's messages once its server made it one: a second
+    // request would go unchecked.
+    let (switched, socket) = channel::<()>();
+    let upgrade = request.header("upgrade").is_some();
     let length = request.header("content-length").and_then(|n| n.parse().ok()).unwrap_or(0);
     let sending = thread::spawn(move || {
-        let sent = match open_ended {
-            true => io::copy(&mut reader, &mut to_server),
-            false => io::copy(&mut (&mut reader).take(length), &mut to_server)
-                .and_then(|_| io::copy(&mut reader, &mut io::sink())),
-        };
-        // The device is done sending, or gone: its server sees the same.
-        let how = if sent.is_ok() { std::net::Shutdown::Write } else { std::net::Shutdown::Both };
-        let _ = to_server.shutdown(how);
+        if io::copy(&mut (&mut reader).take(length), &mut to_server).is_ok_and(|sent| sent == length) {
+            // Read on, whatever its server does: its end is how the device going is seen.
+            let more = reader.fill_buf().is_ok_and(|more| !more.is_empty());
+            let _ = match more && upgrade && socket.recv_timeout(STALLED).is_ok() {
+                true => io::copy(&mut reader, &mut to_server),
+                false => io::copy(&mut reader, &mut io::sink()),
+            };
+        }
+        // The device is gone: a browser never ends its side alone.
+        let _ = to_server.shutdown(std::net::Shutdown::Both);
     });
     let mut from_server = BufReader::new(server);
     let _ = reply_head(&mut from_server, &target)
-        .and_then(|head| (&out).write_all(&head))
+        .and_then(|(head, made)| {
+            if made {
+                let _ = switched.send(());
+            }
+            drop(switched);
+            (&out).write_all(&head)
+        })
         .and_then(|()| io::copy(&mut from_server, &mut &out));
     let _ = ends.shutdown(std::net::Shutdown::Both);
     let _ = sending.join();
 }
 
-/// The page still shows in its pane. Asked of the shell when its last word is old; no: the port closes.
-fn still_open(at: SocketAddr, shared: &Shared) -> bool {
+/// The page still shows in its pane, or the status that refuses. Asked of the shell when its last
+/// word is old; no: the port closes.
+fn still_open(at: SocketAddr, shared: &Shared) -> Result<(), u16> {
     let (task, pane, target) = {
         let pages = shared.pages.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(page) = pages.iter().find(|page| page.at == at) else { return false };
+        let Some(page) = pages.iter().find(|page| page.at == at) else { return Err(404) };
         if page.checked.elapsed() < RECHECK {
-            return true;
+            return Ok(());
         }
         (page.task, page.pane, page.target.clone())
     };
@@ -262,14 +322,14 @@ fn still_open(at: SocketAddr, shared: &Shared) -> bool {
         Some(Reply::Json(200, body)) if body["url"].as_str().and_then(parse).is_some_and(|(now, _)| now == target) => {
             let mut pages = shared.pages.lock().unwrap_or_else(|e| e.into_inner());
             pages.iter_mut().filter(|page| page.at == at).for_each(|page| page.checked = Instant::now());
-            true
+            Ok(())
         }
-        // A busy shell: its last word holds, the next request asks again.
-        None => true,
+        // A busy shell: the next request asks again.
+        None => Err(503),
         Some(_) => {
             // This connection too: its refusal may not arrive.
             close(shared, |page| page.at == at);
-            false
+            Err(404)
         }
     }
 }
@@ -321,8 +381,8 @@ fn carried(request: &http::Request, target: &Target) -> Vec<u8> {
 }
 
 /// A reply's lines and headers (interim ones too), a redirect to its own server made one to its
-/// path: the device has no `localhost:5173`. The connection ends with it, unless it is a socket's.
-fn reply_head(from: &mut impl BufRead, target: &Target) -> io::Result<Vec<u8>> {
+/// path: the device has no `localhost:5173`. The connection ends with it, unless it is a socket's (`true`).
+fn reply_head(from: &mut impl BufRead, target: &Target) -> io::Result<(Vec<u8>, bool)> {
     let own = format!("http://{}", target.authority());
     let (mut head, mut from) = (Vec::new(), from.take(MAX_REPLY_HEAD));
     let mut line = || -> io::Result<Vec<u8>> {
@@ -358,7 +418,7 @@ fn reply_head(from: &mut impl BufRead, target: &Target) -> io::Result<Vec<u8>> {
         }
         head.extend(b"\r\n");
         if last {
-            return Ok(head);
+            return Ok((head, code == Some(101)));
         }
     }
 }
@@ -382,6 +442,30 @@ mod tests {
         {
             assert_eq!(target(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn localhost_is_tried_as_chromium_does() {
+        let (target, _) = parse("http://localhost:5173/").unwrap();
+        assert_eq!(target.addrs(), ["[::1]:5173".parse().unwrap(), "127.0.0.1:5173".parse().unwrap()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_silent_device_is_probed() {
+        use std::os::fd::AsRawFd;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let set = |level, name| {
+            let (mut value, mut size) = (0i32, 4);
+            // SAFETY: our open socket, and an int of the size told to write to.
+            unsafe { libc::getsockopt(stream.as_raw_fd(), level, name, (&raw mut value).cast(), &mut size) };
+            value
+        };
+        assert_eq!(set(libc::SOL_SOCKET, libc::SO_KEEPALIVE), 0);
+        probed(&stream);
+        assert_ne!(set(libc::SOL_SOCKET, libc::SO_KEEPALIVE), 0);
+        assert_eq!([libc::TCP_KEEPINTVL, libc::TCP_KEEPCNT].map(|name| set(libc::IPPROTO_TCP, name)), [10, 2]);
     }
 
     #[test]
@@ -413,7 +497,7 @@ mod tests {
         let (target, _) = parse("http://localhost:5173/").unwrap();
         let head = |location: &str| {
             let reply = format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\n\r\nbody");
-            String::from_utf8(reply_head(&mut reply.as_bytes(), &target).unwrap()).unwrap()
+            String::from_utf8(reply_head(&mut reply.as_bytes(), &target).unwrap().0).unwrap()
         };
         let found = |to: &str| format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nConnection: close\r\n\r\n");
         assert_eq!(head("http://localhost:5173/login"), found("/login"));
@@ -424,7 +508,7 @@ mod tests {
     #[test]
     fn a_reply_ends_its_connection_after_interim_ones_a_sockets_stays() {
         let (target, _) = parse("http://localhost:5173/").unwrap();
-        let head = |reply: &str| String::from_utf8(reply_head(&mut reply.as_bytes(), &target).unwrap()).unwrap();
+        let head = |reply: &str| String::from_utf8(reply_head(&mut reply.as_bytes(), &target).unwrap().0).unwrap();
         let hints = "HTTP/1.1 103 Early Hints\r\nLink: </a.css>\r\n\r\n";
         assert_eq!(
             head(&format!("{hints}HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\nbody")),

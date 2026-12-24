@@ -20,6 +20,8 @@ struct Shell {
     sent: Vec<Ask>,
     /// Web pane 9's address.
     page: Option<String>,
+    /// It answers nothing.
+    silent: bool,
     /// The device may only read: no `answer`, no `start`.
     read_only: bool,
 }
@@ -73,7 +75,11 @@ fn start() -> (Server, Client, Arc<Mutex<Shell>>) {
     let answering = shell.clone();
     thread::spawn(move || {
         for call in asked {
-            let reply = answer(&mut answering.lock().unwrap(), call.ask);
+            let mut shell = answering.lock().unwrap();
+            if shell.silent {
+                continue;
+            }
+            let reply = answer(&mut shell, call.ask);
             let _ = call.reply.send(reply);
         }
     });
@@ -778,9 +784,17 @@ fn a_web_panes_page_is_served_to_who_has_its_key_while_the_pane_is_open() {
     let foreign = post.replace("Host: h\r\n", "Host: h\r\nOrigin: http://h:1\r\n");
     assert!(exchange(port, &foreign).starts_with("HTTP/1.1 403 "), "another port's page writes");
 
+    let chunked = post.replace("Content-Length: 5", "Transfer-Encoding: chunked");
+    assert!(exchange(port, &chunked).starts_with("HTTP/1.1 400 "));
+
+    // The shell's word old, and no new one: refused, still served.
+    thread::sleep(Duration::from_millis(5100));
+    shell.lock().unwrap().silent = true;
+    assert!(exchange(port, &post).starts_with("HTTP/1.1 503 "));
+    shell.lock().unwrap().silent = false;
+
     // The pane closed: the shell's next word ends it.
     shell.lock().unwrap().page = None;
-    thread::sleep(Duration::from_millis(5100));
     let _ = exchange(port, &post);
     thread::sleep(Duration::from_millis(200));
     assert!(TcpStream::connect(("127.0.0.1", port as u16)).is_err(), "its port closed");
@@ -795,4 +809,72 @@ fn a_stopped_server_closes_its_pages() {
     drop(server);
     thread::sleep(Duration::from_millis(200));
     assert!(TcpStream::connect(("127.0.0.1", port as u16)).is_err());
+}
+
+/// `control` taken back while the shell's yes is on its way: nothing is served on that word.
+#[test]
+fn a_page_allowed_before_control_went_is_not_opened_after() {
+    let (calls, asked) = channel::<ottospace_remote::server::Call>();
+    let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let config = Config { addrs: vec![addr], token: "s3cret".into(), epoch: "e1".into(), transcribe: transcriber() };
+    let server = Server::start(config, calls, |_| {}).expect("listens");
+    let client = Client::new(&format!("http://{}/v1/s3cret", server.addrs()[0])).unwrap();
+    let opening = thread::spawn(move || client.post("tasks/1/pages/9", &json!({})).unwrap().0);
+    let call = asked.iter().find(|call| matches!(call.ask, Ask::WebPage { .. })).unwrap();
+    server.close_pages();
+    call.reply.send(Reply::Json(200, json!({ "url": "http://localhost:1/", "key": "k3y" }))).unwrap();
+    assert_eq!(opening.join().unwrap(), 503);
+}
+
+/// Quiet at both ends, a page's connections go with it, or with the device; what its server did
+/// not make a socket carries nothing more.
+#[test]
+fn a_pages_connection_ends_at_its_server_too() {
+    let (server, client, shell) = start();
+    let dev = TcpListener::bind("127.0.0.1:0").unwrap();
+    shell.lock().unwrap().page = Some(format!("http://localhost:{}/", dev.local_addr().unwrap().port()));
+    let port = client.post("tasks/1/pages/9", &json!({})).unwrap().1["port"].as_u64().unwrap();
+    // The device's end and the server's, the request's head read.
+    let asked = |request: &str| {
+        let mut device = TcpStream::connect(("127.0.0.1", port as u16)).unwrap();
+        let request = request.replacen("\r\n", &format!("\r\nCookie: ottospace_page_{port}=k3y\r\n"), 1);
+        device.write_all(request.as_bytes()).unwrap();
+        let (mut stream, _) = dev.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let (mut head, mut byte) = (Vec::new(), [0]);
+        while !head.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        (device, stream)
+    };
+    let rest = |mut stream: TcpStream| {
+        let mut rest = String::new();
+        stream.read_to_string(&mut rest).expect("ended, not timed out");
+        rest
+    };
+    // Its server says nothing: the device goes, waiting or halfway through what it sends.
+    let socket = "GET /ws HTTP/1.1\r\nUpgrade: websocket\r\n\r\n";
+    for (request, came) in
+        [("GET /a HTTP/1.1\r\n\r\n", ""), ("POST /a HTTP/1.1\r\nContent-Length: 9\r\n\r\nhalf", "half"), (socket, "")]
+    {
+        let (device, stream) = asked(request);
+        drop(device);
+        assert_eq!(rest(stream), came, "{request}");
+    }
+
+    let (mut device, mut stream) = asked(&format!("{socket}more"));
+    stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n").unwrap();
+    let mut said = [0; 4];
+    device.read_exact(&mut said).unwrap();
+    stream.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    assert!(stream.read(&mut said).is_err(), "it is no socket, and nothing came");
+
+    let (mut device, mut stream) = asked(socket);
+    stream.write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r\n").unwrap();
+    device.write_all(b"more").unwrap();
+    stream.read_exact(&mut said).unwrap();
+    assert_eq!(&said, b"more");
+    server.close_pages();
+    assert_eq!(rest(stream), "");
 }

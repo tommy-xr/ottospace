@@ -188,6 +188,8 @@ struct Shared {
     hearing: AtomicBool,
     /// The web panes' pages served (`web`), and the connections to them.
     pages: Mutex<Vec<web::Served>>,
+    /// How many times `control` was taken back (`web::revoke`).
+    revoked: AtomicU64,
     page_connections: AtomicUsize,
     stop: AtomicBool,
 }
@@ -260,6 +262,7 @@ impl Server {
             opened: AtomicU64::new(0),
             hearing: AtomicBool::new(false),
             pages: Mutex::new(Vec::new()),
+            revoked: AtomicU64::new(0),
             page_connections: AtomicUsize::new(0),
             stop: AtomicBool::new(false),
         });
@@ -287,7 +290,7 @@ impl Server {
 
     /// Stops serving web panes' pages, their open sockets too: the device lost `control`.
     pub fn close_pages(&self) {
-        web::close(&self.shared, |_| true);
+        web::revoke(&self.shared);
     }
 
     /// Listens on `addrs` from now on: those kept stay as they are (their sockets, the epoch, the
