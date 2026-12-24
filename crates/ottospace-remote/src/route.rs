@@ -10,7 +10,8 @@ pub enum Route {
     Machine,
     /// `GET tasks`: the inbox.
     Tasks,
-    /// `GET cards`: the question cards waiting, in ⌘J's order, and the calls waiting to be allowed.
+    /// `GET cards`: the question cards waiting, in ⌘J's order, the calls waiting to be allowed and the
+    /// agents' messages waiting to be sent.
     Cards,
     /// `GET prs`: each listed repository's pull requests, as the app last read them.
     Prs,
@@ -42,6 +43,9 @@ pub enum Route {
     Answer { task: u32 },
     /// `POST cards/<task>/allow` `{"ticket": 7, "run": 2}`: the call its agent asks about, once.
     Allow { task: u32 },
+    /// `POST messages/<draft>/send`, `POST messages/<draft>/decline` `{"since": 1}`: an agent's
+    /// message to another, waiting for the user.
+    Decide { draft: u64, send: bool },
     /// `POST terminals/<pane>/input` `{"text": "ls\r"}`.
     Input { pane: u32 },
     /// `POST tasks/<id>/message` `{"text": "rebase it"}`: to its agent, as its composer sends.
@@ -117,6 +121,9 @@ pub fn route(method: &str, target: &str, token: &str) -> Result<Route, u16> {
         ["status"] => (Route::Status, false),
         ["cards", task, "answer"] => (Route::Answer { task: id(task)? }, true),
         ["cards", task, "allow"] => (Route::Allow { task: id(task)? }, true),
+        ["messages", draft, act @ ("send" | "decline")] => {
+            (Route::Decide { draft: draft.parse().map_err(|_| 404u16)?, send: *act == "send" }, true)
+        }
         ["terminals", pane, "input"] => (Route::Input { pane: id(pane)? }, true),
         ["tasks", task, "message"] => (Route::Message { task: id(task)? }, true),
         ["tasks", task, "stop"] => (Route::Stop { task: id(task)? }, true),
@@ -210,6 +217,11 @@ mod tests {
         );
         assert_eq!(r("POST", "/v1/tok/cards/3/answer"), Ok(Route::Answer { task: 3 }));
         assert_eq!(r("POST", "/v1/tok/cards/3/allow"), Ok(Route::Allow { task: 3 }));
+        assert_eq!(r("POST", "/v1/tok/messages/9/send"), Ok(Route::Decide { draft: 9, send: true }));
+        assert_eq!(r("POST", "/v1/tok/messages/9/decline"), Ok(Route::Decide { draft: 9, send: false }));
+        assert_eq!(r("POST", "/v1/tok/messages/9/copy"), Err(404));
+        assert_eq!(r("POST", "/v1/tok/messages/x/send"), Err(404));
+        assert_eq!(r("GET", "/v1/tok/messages/9/send"), Err(405));
         assert_eq!(r("POST", "/v1/tok/terminals/5/input"), Ok(Route::Input { pane: 5 }));
         assert_eq!(r("POST", "/v1/tok/tasks/3/message"), Ok(Route::Message { task: 3 }));
         assert_eq!(r("POST", "/v1/tok/tasks/3/stop"), Ok(Route::Stop { task: 3 }));

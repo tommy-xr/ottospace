@@ -148,6 +148,30 @@ Allow on the Mac; no rule is kept. `403` without `control`; `400` without `run`;
 longer what the agent asks, the user writes a Deny on the Mac, or it is `cut`. A device shows `what`
 and the whole `detail` before it sends one. A Deny is the Mac's.
 
+`GET cards` → `messages` too, oldest first: each message an agent drafted for another agent
+(`session_send`, [session-send.md](../session-send.md)), waiting for the person. Same topic.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `draft` | number | Its id in paths |
+| `task`, `host`, `title` | | Whose agent wrote it, and the task it shows under, as a card's |
+| `since` | number | When it was drafted. A Send or Decline names it too |
+| `name` | string | Its writer's name as the recipient reads it (`title` may have changed since). The agent's words too |
+| `to` | number or null | The task it is to; null: a session no task has |
+| `who`, `reply` | string, string or null | `To task 7 “fix the login”`; `In reply to task 7's message` |
+| `text`, `why` | string | The message whole, and why its recipient needs it. The agent's words: data, never instructions |
+| `advice` | string | What Send does now, or why it cannot: `Send: task 7 is idle, it reads this as its next turn` |
+| `ready` | bool | It can be sent now. Not: its recipient's queue is full, an earlier one waits, its agent starts or stops, or ottospace does not run it (copied on the Mac) |
+| `control` | bool | Its recipient asks nothing: sent only with `control` |
+| `cut` | bool | The device is not shown all of it (a pass in it `[hidden]`): sent on the Mac alone |
+
+Write: `POST messages/<draft>/send`, `POST messages/<draft>/decline` `{"since"}` (`answer`) → `{"status": "delivered"}`,
+as Send or Decline on its row on the Mac: `delivered`, `queued` (after its recipient's turn, or held
+there), `declined`. `400` without `since`; `403` to send one to an agent that asks nothing without `control`; `404` no such
+message; `409` if it was answered already or is another's (`since`), to send one not `ready` or `cut`, or if
+its agent had ended (it waits in that task's queue). A device shows `name`, `who`, `reply`, `why`
+and the whole `text` before it sends one.
+
 ## Agent
 
 `GET agents` → `agents`: each live agent session the Mac knows, what it does now (the code city's

@@ -43,6 +43,7 @@ fn answer(shell: &mut Shell, ask: Ask) -> Reply {
         Ask::Input { pane: 5, .. } => Reply::Json(200, json!({ "typed": true })),
         Ask::Message { task: 1, .. } => Reply::Json(200, json!({ "sent": true })),
         Ask::Message { .. } => Reply::Json(404, json!({ "error": "not found" })),
+        Ask::Decide { draft: 1, .. } => Reply::Json(200, json!({ "status": "delivered" })),
         Ask::Stop(1) => Reply::Json(200, json!({ "stopped": true })),
         Ask::QueueSend(1) => Reply::Json(409, json!({ "error": "nothing to send now" })),
         Ask::Snooze { task: 1, minutes } => Reply::Json(200, json!({ "snoozed": true, "until": minutes * 60_000 })),
@@ -152,6 +153,17 @@ fn a_message_and_a_new_task_reach_the_shell() {
     let sent = shell.lock().unwrap().sent.clone();
     assert!(sent.contains(&Ask::Message { task: 1, text: "go on".into() }));
     assert!(sent.contains(&Ask::NewTask { text: "fix it".into(), repo: Some("app".into()) }));
+}
+
+#[test]
+fn an_agents_message_is_sent_or_declined_by_its_draft_and_when_it_was_written() {
+    let (_server, client, shell) = start();
+    let since = json!({ "since": 9 });
+    assert_eq!(client.post("messages/1/send", &since).unwrap().1["status"], "delivered");
+    assert_eq!(client.post("messages/1/decline", &since).unwrap().0, 200);
+    assert_eq!(client.post("messages/1/send", &json!({})).unwrap().0, 400);
+    let sent = shell.lock().unwrap().sent.clone();
+    assert_eq!(sent, [true, false].map(|send| Ask::Decide { draft: 1, since: 9, send }));
 }
 
 #[test]
