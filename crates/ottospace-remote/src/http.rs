@@ -24,6 +24,24 @@ impl Request {
 /// Reads one request, its body at most `most` bytes by its line and headers. `Err`: the status to
 /// answer (400, 413, 431).
 pub fn read(from: &mut impl BufRead, most: impl FnOnce(&Request) -> usize) -> Result<Request, u16> {
+    let mut request = head(from)?;
+    if request.header("transfer-encoding").is_some() {
+        return Err(400);
+    }
+    let length = match request.header("content-length") {
+        Some(n) => n.parse::<usize>().map_err(|_| 400u16)?,
+        None => 0,
+    };
+    if length > most(&request) {
+        return Err(413);
+    }
+    request.body = vec![0; length];
+    from.read_exact(&mut request.body).map_err(|_| 400u16)?;
+    Ok(request)
+}
+
+/// Reads a request's line and headers alone; its body is still to read.
+pub(crate) fn head(from: &mut impl BufRead) -> Result<Request, u16> {
     let mut head = 0;
     let mut line = |from: &mut dyn BufRead| -> Result<String, u16> {
         let mut bytes = Vec::new();
@@ -56,20 +74,7 @@ pub fn read(from: &mut impl BufRead, most: impl FnOnce(&Request) -> usize) -> Re
         let (name, value) = header.split_once(':').ok_or(400u16)?;
         headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
     }
-    let mut request = Request { method: method.into(), target: target.into(), headers, body: Vec::new() };
-    if request.header("transfer-encoding").is_some() {
-        return Err(400);
-    }
-    let length = match request.header("content-length") {
-        Some(n) => n.parse::<usize>().map_err(|_| 400u16)?,
-        None => 0,
-    };
-    if length > most(&request) {
-        return Err(413);
-    }
-    request.body = vec![0; length];
-    from.read_exact(&mut request.body).map_err(|_| 400u16)?;
-    Ok(request)
+    Ok(Request { method: method.into(), target: target.into(), headers, body: Vec::new() })
 }
 
 /// A JSON reply, the connection closed after it.
@@ -117,6 +122,7 @@ pub fn reason(status: u16) -> &'static str {
         422 => "Unprocessable Content",
         426 => "Upgrade Required",
         431 => "Request Header Fields Too Large",
+        502 => "Bad Gateway",
         503 => "Service Unavailable",
         _ => "Error",
     }
