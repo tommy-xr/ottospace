@@ -80,6 +80,11 @@ pub unsafe fn pop_up(ns_view: *mut c_void, x: f64, y: f64, entries: &[Entry]) ->
     CHOSEN.take()
 }
 
+/// A mouse button is down now, over any window.
+pub fn a_button_down() -> bool {
+    NSEvent::pressedMouseButtons() != 0
+}
+
 /// The right mouse button is down now.
 pub fn right_button_down() -> bool {
     NSEvent::pressedMouseButtons() & 2 != 0

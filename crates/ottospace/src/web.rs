@@ -25,6 +25,9 @@ pub(crate) static FILE_PICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::
 /// The right-click menus the user would have been shown in a test run, which shows none (`counts.web_menus`).
 pub(crate) static MENUS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// A page's paints so far, and whether a `<select>`'s list is over it (`Pages::seen`).
+pub(crate) type Picture = (u64, bool);
+
 /// The pointer over a web pane, as its page gets it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Pointer {
@@ -332,7 +335,7 @@ mod cef_pages {
 
     use cef::{args::Args, *};
     use core_foundation::base::TCFType;
-    use core_video::pixel_buffer::{CVPixelBuffer, CVPixelBufferRef};
+    use core_video::pixel_buffer::{CVPixelBuffer, CVPixelBufferRef, kCVPixelBufferLock_ReadOnly};
     use gpui::{
         AnyElement, IntoElement, Keystroke, Modifiers, MouseButton, ObjectFit, ParentElement, Pixels, Point, Styled,
         canvas, div, prelude::*, px, surface,
@@ -1256,6 +1259,41 @@ mod cef_pages {
         true
     }
 
+    /// A copy of `page` with `list` over it, its top left at pixel `corner`; none without a copy.
+    fn laid_over(page: &CVPixelBuffer, list: &CVPixelBuffer, [x, y]: [usize; 2]) -> Option<CVPixelBuffer> {
+        let whole = COPIER.with_borrow_mut(|copier| {
+            // GPUI never draws this one: it takes no place among those it may.
+            let recent = copier.recent.clone();
+            let whole = copier.copy(page);
+            copier.recent = recent;
+            whole
+        })?;
+        let (wide, high) = (whole.get_width().saturating_sub(x), whole.get_height().saturating_sub(y));
+        let (wide, high) = (list.get_width().min(wide), list.get_height().min(high));
+        // Off the page (it shrank since).
+        if wide == 0 || high == 0 || list.lock_base_address(kCVPixelBufferLock_ReadOnly) != 0 {
+            return None;
+        }
+        let locked = whole.lock_base_address(0) == 0;
+        if locked {
+            let (to, from) = (whole.get_bytes_per_row(), list.get_bytes_per_row());
+            // SAFETY: both locked, BGRA (4 bytes a pixel); each row copied lies inside both, and
+            // `whole` is our own new copy.
+            unsafe {
+                let (target, source) = (whole.get_base_address() as *mut u8, list.get_base_address() as *const u8);
+                if !target.is_null() && !source.is_null() {
+                    for row in 0..high {
+                        let target = target.add((y + row) * to + x * 4);
+                        std::ptr::copy_nonoverlapping(source.add(row * from), target, wide * 4);
+                    }
+                }
+            }
+            whole.unlock_base_address(0);
+        }
+        list.unlock_base_address(kCVPixelBufferLock_ReadOnly);
+        locked.then_some(whole)
+    }
+
     /// Copies Chromium's frames on the GPU into buffers of our own (a pool per size: the page's, a popup's).
     #[derive(Default)]
     struct Copier {
@@ -1461,7 +1499,7 @@ mod cef_pages {
             // pane's header and the core (`Action::WebAt`).
             fn on_address_change(
                 &self,
-                _browser: Option<&mut Browser>,
+                browser: Option<&mut Browser>,
                 frame: Option<&mut cef::Frame>,
                 url: Option<&CefString>,
             ) {
@@ -1474,6 +1512,10 @@ mod cef_pages {
                     painted.web_since = web.then_some(painted.seq);
                     painted.went = Some(url);
                     drop(painted);
+                    // One that changed its address alone (`pushState`) paints for `web_since` too.
+                    if let Some(host) = browser.and_then(|browser| browser.host()) {
+                        host.invalidate(PaintElementType::default());
+                    }
                     super::PAINTED.ring();
                 }
             }
@@ -2435,8 +2477,50 @@ mod cef_pages {
             let Pages::Running(pages) = self else { return };
             // Another version loads under the last picture: a click on what is seen is not for it.
             if let Some(page) = pages.get(&pane).filter(|page| !page.frame.borrow().held) {
+                let at = at - page.frame.borrow().origin;
                 press(page, at, pointer, modifiers);
             }
+        }
+
+        /// A device's pointer over pane `pane`, at `at` of its page (0 to 1, across and down), as the
+        /// user's own, on show or not. Not while the user's button is down: a move from
+        /// elsewhere would end their drag.
+        pub(crate) fn touch(&self, pane: PaneId, at: [f32; 2], pointer: Pointer) {
+            let Pages::Running(pages) = self else { return };
+            let Some(page) = pages.get(&pane).filter(|_| !ottospace_mac::context_menu::a_button_down()) else { return };
+            let (wide, high) = page.frame.borrow().size;
+            let (wide, high) = (wide as f32, high as f32);
+            if matches!(pointer, Pointer::Press { .. }) {
+                self.by_user(pane, false);
+            }
+            let pointer = match pointer {
+                Pointer::Wheel { x, y } => Pointer::Wheel { x: x * wide, y: y * high },
+                other => other,
+            };
+            press(page, gpui::point(px(at[0] * wide), px(at[1] * high)), pointer, Modifiers::default());
+        }
+
+        /// Pane `pane`'s page as the user sees it, a `<select>`'s list over it, and what changes
+        /// when it does. None: as `latest`. The list is laid only on what is not `had` yet.
+        pub(crate) fn seen(
+            &self,
+            pane: PaneId,
+            had: Option<super::Picture>,
+        ) -> Option<(CVPixelBuffer, super::Picture)> {
+            let (surface, seq) = self.latest(pane)?;
+            let Pages::Running(pages) = self else { return None };
+            let frame = pages.get(&pane)?.frame.borrow();
+            let list = frame.popup.as_ref().and_then(|(at, list)| Some((at, list.as_ref()?)));
+            if had == Some((seq, list.is_some())) {
+                return Some((surface, (seq, list.is_some())));
+            }
+            let whole = list.and_then(|(at, list)| {
+                let corner = [at.x, at.y].map(|side| (side as f32 * frame.painted_scale).max(0.) as usize);
+                laid_over(&surface, list, corner)
+            });
+            // Not laid: told as without it, so it is tried again.
+            let laid = whole.is_some();
+            Some((whole.unwrap_or(surface), (seq, laid)))
         }
 
         /// The conversation page at `host` (`chat_page`): opened once `open` (the flag on; the shown
@@ -2659,6 +2743,7 @@ mod cef_pages {
         pub(crate) fn chat_pointer(&self, host: ChatHost, at: Point<Pixels>, pointer: Pointer, modifiers: Modifiers) {
             CHAT.with_borrow(|chat| {
                 if let Some(page) = chat.get(&host) {
+                    let at = at - page.frame.borrow().origin;
                     press(page, at, pointer, modifiers);
                     begin(page);
                 }
@@ -2931,10 +3016,9 @@ mod cef_pages {
         }
     }
 
-    /// The pointer at `at` in the window, to `page`.
+    /// The pointer at `at` of `page`, to it.
     fn press(page: &Page, at: Point<Pixels>, pointer: Pointer, modifiers: Modifiers) {
         let Some(host) = page.browser.host() else { return };
-        let at = at - page.frame.borrow().origin;
         let held = match pointer {
             Pointer::Move(button) => button,
             _ => None,
@@ -3253,6 +3337,12 @@ mod cef_pages {
             let frame = pages.get(&pane)?.frame.borrow();
             let web = frame.web_since.is_some_and(|since| frame.seq > since);
             Some((frame.surface.clone().filter(|_| frame.copied && web)?, frame.seq))
+        }
+
+        /// The pixels a point of pane `pane`'s newest paint has: its own window's then.
+        pub(crate) fn scale(&self, pane: PaneId) -> f32 {
+            let Pages::Running(pages) = self else { return 1. };
+            pages.get(&pane).map_or(1., |page| page.frame.borrow().painted_scale)
         }
 
         /// Whether the user's DevTools inspect pane `pane`'s page: they share its one DevTools session.
