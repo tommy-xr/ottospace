@@ -3198,6 +3198,11 @@ const MAKERS: &[Make] = &[
         let act = g.rng.pick(&[RowAct::Send, RowAct::Decline, RowAct::Copy, RowAct::Set]);
         Action::SessionSendDecide { draft: waiting.unwrap_or(1), act }
     },
+    |g| {
+        let waiting = g.m.drafts_pending().first().map(|d| (d.id, d.at)).filter(|_| !g.rng.one_in(4));
+        let (draft, since) = waiting.unwrap_or((1, 1));
+        Action::RemoteDraft { draft, since, send: !g.rng.one_in(3) }
+    },
     // Zoom-out: open or back, the selection, into a tile (else a stray tab).
     |_| Action::ZoomOut,
     |g| Action::ZoomMove { dir: g.dir() },
@@ -6993,8 +6998,16 @@ impl Run {
         let asks = |subject: &Subject| subject.task().is_some_and(ask_messages);
         // A device without `control` messaging a task whose live agent asks nothing: its queue then.
         let unasked_before = match (&action, origin) {
-            (Action::RemoteMessage { task, .. }, Origin::Remote(g)) if !g.control => {
-                let subject = Subject::Task(*task);
+            (Action::RemoteMessage { .. } | Action::RemoteDraft { send: true, .. }, Origin::Remote(g))
+                if !g.control =>
+            {
+                let subject = match &action {
+                    Action::RemoteMessage { task, .. } => Subject::Task(*task),
+                    Action::RemoteDraft { draft, .. } => {
+                        m.message_draft(*draft).map_or(Subject::Task(0), |d| d.given.to.clone())
+                    }
+                    _ => unreachable!(),
+                };
                 let unasked = m.chat(&subject).is_some_and(|chat| {
                     chat.transcript.live
                         && (chat.unasked || chat.transcript.mode.as_deref() == Some(crate::routines::BYPASS))
@@ -7100,8 +7113,11 @@ impl Run {
             }
             let now = m.message_draft(was.id).map(|d| d.status);
             let named = matches!(action, Action::SessionSendDecide { draft, .. } if draft == was.id);
+            // Or by their device's.
+            let device = matches!(origin, Origin::Remote(grants) if grants.answer)
+                && matches!(action, Action::RemoteDraft { draft, .. } if draft == was.id);
             ensure!(
-                matches!(now, Some(Status::Pending | Status::Expired)) || (named && origin == Origin::User),
+                matches!(now, Some(Status::Pending | Status::Expired)) || (named && origin == Origin::User) || device,
                 "{origin:?}'s {action:?} took draft {} to {now:?}",
                 was.id
             );
@@ -7836,6 +7852,7 @@ impl Run {
                 action,
                 Action::RemoteAnswer { .. }
                     | Action::RemoteAllow { .. }
+                    | Action::RemoteDraft { .. }
                     | Action::RemoteMessage { .. }
                     | Action::RemoteStop { .. }
                     | Action::RemoteSendNow { .. }
@@ -8376,7 +8393,10 @@ impl Run {
                 Effect::DraftStatus { draft, to, status, .. } => {
                     use crate::drafts::Status;
                     let decided = matches!(status, Status::Declined | Status::Queued | Status::Copied);
-                    ensure!(!decided || user, "{origin:?}'s {action:?} took draft {draft} to {status:?}");
+                    let device = matches!(origin, Origin::Remote(grants) if grants.answer)
+                        && matches!(&action, Action::RemoteDraft { draft: d, send, .. } if d == draft
+                            && *status == if *send { Status::Queued } else { Status::Declined });
+                    ensure!(!decided || user || device, "{origin:?}'s {action:?} took draft {draft} to {status:?}");
                     // A session is copied by the user, never written to.
                     let written = matches!(status, Status::Queued | Status::Delivered | Status::Failed);
                     ensure!(!written || to.task().is_some(), "draft {draft} to {to:?} is {status:?}");
@@ -9140,13 +9160,19 @@ impl Run {
                 | Effect::AgentSetPermission { task, .. } => {
                     let shown = m.talk.as_ref().is_some_and(|t| t.open && t.task == *task);
                     // Or Send on an agent's message to it, in its sender's conversation.
-                    let decided = matches!(&action, Action::SessionSendDecide { draft, act: crate::chat_page::RowAct::Send }
-                        if drafts_before.iter().find(|d| d.id == *draft).is_some_and(|d| d.given.to == *task));
+                    let to = |draft: &u64| {
+                        drafts_before.iter().find(|d| d.id == *draft).is_some_and(|d| d.given.to == *task)
+                    };
+                    let decided = matches!(&action, Action::SessionSendDecide { draft, act: crate::chat_page::RowAct::Send } if to(draft));
                     // Or a device's answer to its card: the user's, on another screen.
                     // Or a device's message to its agent: sent now, or the next queued once it is idle.
                     // Or its stop of the turn, or its queue sent now.
                     let device = matches!(origin, Origin::Remote(grants) if grants.answer)
                         && matches!(&action, Action::RemoteAnswer { task: t, .. } | Action::RemoteMessage { task: t, .. } | Action::RemoteStop { task: t } | Action::RemoteSendNow { task: t } if Subject::Task(*t) == *task);
+                    // Or its Send on an agent's message to it.
+                    let device = device
+                        || matches!(origin, Origin::Remote(grants) if grants.answer)
+                            && matches!(&action, Action::RemoteDraft { draft, send: true, .. } if to(draft));
                     // Or its Allow of the call its agent asks about, with `control`.
                     let device = device
                         || matches!(origin, Origin::Remote(grants) if grants.control)

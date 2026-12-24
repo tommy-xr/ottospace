@@ -2975,6 +2975,13 @@ pub enum Action {
         ticket: u64,
         run: u64,
     },
+    /// A remote device sends (`send`), or declines, an agent's waiting message `draft`, written at
+    /// `since` (an id may be another's after a restart).
+    RemoteDraft {
+        draft: u64,
+        since: u64,
+        send: bool,
+    },
     /// A remote device types `text` into terminal `pane`, as keys. Only a device with `control`.
     RemoteInput {
         pane: PaneId,
@@ -4584,6 +4591,7 @@ impl Action {
             | Action::WorkbookUndo
             | Action::RemoteAnswer { .. }
             | Action::RemoteAllow { .. }
+            | Action::RemoteDraft { .. }
             | Action::RemoteInput { .. }
             | Action::RemoteMessage { .. }
             | Action::RemoteStop { .. }
@@ -4981,6 +4989,7 @@ impl Action {
             Action::SessionSendDraft { .. } | Action::SessionSendDecide { .. } => Some(Feature::SessionSend),
             Action::RemoteAnswer { .. }
             | Action::RemoteAllow { .. }
+            | Action::RemoteDraft { .. }
             | Action::RemoteInput { .. }
             | Action::RemoteMessage { .. }
             | Action::RemoteStop { .. }
@@ -9988,6 +9997,7 @@ impl Model {
             // A device's alone, carried out in `step` with its grants.
             Action::RemoteAnswer { .. }
             | Action::RemoteAllow { .. }
+            | Action::RemoteDraft { .. }
             | Action::RemoteInput { .. }
             | Action::RemoteMessage { .. }
             | Action::RemoteStop { .. }
@@ -18637,6 +18647,7 @@ mod tests {
         Action::TalkAsk { .. },
         Action::RemoteAnswer { .. },
         Action::RemoteAllow { .. },
+        Action::RemoteDraft { .. },
         Action::RemoteInput { .. },
         Action::RemoteMessage { .. },
         Action::RemoteStop { .. },
@@ -19529,6 +19540,7 @@ mod tests {
             Action::OfferGone { window: 9 },
             Action::RemoteAnswer { task: 1, ticket: 1, run: 1, answers: vec![vec![0]] },
             Action::RemoteAllow { task: 1, ticket: 1, run: 1 },
+            Action::RemoteDraft { draft: 1, since: 1, send: true },
             Action::RemoteInput { pane: 1, text: text() },
             Action::RemoteMessage { task: 1, text: text() },
             Action::RemoteStop { task: 1 },
