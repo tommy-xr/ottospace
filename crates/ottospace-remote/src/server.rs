@@ -63,6 +63,12 @@ pub enum Ask {
         ticket: u64,
         run: u64,
     },
+    /// An agent's waiting message sent, or declined. `{"status": "delivered"}`.
+    Decide {
+        draft: u64,
+        since: u64,
+        send: bool,
+    },
     /// Text typed into a terminal, as keys.
     Input {
         pane: u32,
@@ -481,6 +487,10 @@ fn respond(route: Route, body: &[u8], shared: &Shared) -> Vec<u8> {
         },
         Route::Message { task } => match json.as_ref().and_then(|v| message(task, v)) {
             Some(ask) => read(ask),
+            None => http::error(400),
+        },
+        Route::Decide { draft, send } => match json.as_ref().and_then(|v| v.get("since")?.as_u64()) {
+            Some(since) => read(Ask::Decide { draft, since, send }),
             None => http::error(400),
         },
         Route::Stop { task } => read(Ask::Stop(task)),
