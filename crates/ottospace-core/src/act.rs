@@ -245,6 +245,11 @@ impl Act {
         }
     }
 
+    /// Whether it is over at `now`, the cursor faded: nothing to draw (`ghost`).
+    pub fn over(&self, now: u64) -> bool {
+        self.leaves().is_some_and(|leaves| now >= leaves.saturating_add(FADE_MS))
+    }
+
     /// `other` still to fade at `at`, for its task's next act.
     pub(crate) fn others(&self, at: u64) -> Option<(Box<Act>, u64)> {
         self.other.clone().filter(|(_, since)| at < since.saturating_add(FADE_MS))
@@ -346,7 +351,8 @@ impl Act {
         Some((other, Ghost { alpha: was.alpha * (1. - gone), moving: true, float: None, trail: None, ..was }))
     }
 
-    pub(crate) fn mark(&self) -> Mark {
+    /// What it marks once the cursor is there.
+    pub fn mark(&self) -> Mark {
         match (self.ended, self.target, self.kind) {
             (Some((false, _)), ..) => Mark::Cross,
             (_, _, kind) if kind.whole() => Mark::Whole,
@@ -609,6 +615,9 @@ mod tests {
         let fades = ghost(&click, marked + LINGER_MS + FADE_MS / 2, false, SPOTS).unwrap();
         assert_eq!((fades.at, fades.alpha, fades.moving), (middle, 0.5, true));
         assert_eq!(ghost(&click, marked + LINGER_MS + FADE_MS, false, SPOTS), None);
+        let gone = marked + LINGER_MS + FADE_MS;
+        assert!(click.over(gone) && !click.over(gone - 1));
+        assert!(!act(AppUse::Click, None).over(u64::MAX), "it runs still");
     }
 
     #[test]
