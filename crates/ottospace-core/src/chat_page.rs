@@ -1459,7 +1459,7 @@ pub fn held_at_foot(m: &crate::model::Model, subject: &crate::talk::Subject, ite
 }
 
 /// `draft` in its sender's conversation: to whom, its colour, what it replies to, its words.
-fn draft_words(
+pub(crate) fn draft_words(
     m: &crate::model::Model,
     draft: &crate::drafts::Draft,
 ) -> (String, crate::theme::Token, Option<String>, String) {

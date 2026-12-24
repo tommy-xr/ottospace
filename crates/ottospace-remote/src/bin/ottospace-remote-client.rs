@@ -5,6 +5,8 @@
 //! ottospace-remote-client <url>                         every read route, then the socket for 3 s
 //! ottospace-remote-client <url> get <path>              one route, e.g. `tasks/3/workspace`
 //! ottospace-remote-client <url> answer <task> <ticket> <run> '[[0],[1]]'
+//! ottospace-remote-client <url> send-message <draft> <since>    an agent's waiting message (`cards`' `messages`)
+//! ottospace-remote-client <url> decline-message <draft> <since>
 //! ottospace-remote-client <url> input <pane> 'ls\r'     `\r`, `\n`, `\t`, `\e`, `\xNN` as bytes
 //! ottospace-remote-client <url> message <task> 'go on'  to the task's agent
 //! ottospace-remote-client <url> stop <task>             its running turn
@@ -25,7 +27,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(url) = args.first() else {
         eprintln!(
-            "usage: ottospace-remote-client <http://host:port/v1/token> [all|get|answer|input|message|stop|send-now|snooze|task|voice|events] ..."
+            "usage: ottospace-remote-client <http://host:port/v1/token> [all|get|answer|send-message|decline-message|input|message|stop|send-now|snooze|task|voice|events] ..."
         );
         return ExitCode::from(2);
     };
@@ -41,6 +43,8 @@ fn main() -> ExitCode {
         [] | ["all"] => all(&client),
         ["get", path] => show(&client, path),
         ["answer", task, ticket, run, answers] => answer(&client, task, ticket, run, answers),
+        ["send-message", draft, since] => decide(&client, draft, since, "send"),
+        ["decline-message", draft, since] => decide(&client, draft, since, "decline"),
         ["input", pane, text] => {
             print_reply(client.post(&format!("terminals/{pane}/input"), &json!({ "text": unescape(text) })))
         }
@@ -68,6 +72,11 @@ fn main() -> ExitCode {
 }
 
 type Done = Result<(), String>;
+
+fn decide(client: &Client, draft: &str, since: &str, act: &str) -> Done {
+    let body = json!({ "since": since.parse::<u64>().unwrap_or(0) });
+    print_reply(client.post(&format!("messages/{draft}/{act}"), &body))
+}
 
 fn print_reply(reply: std::io::Result<(u16, Value)>) -> Done {
     let (status, body) = reply.map_err(|e| e.to_string())?;

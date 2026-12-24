@@ -12,8 +12,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Window};
+use ottospace_core::drafts::Status;
 use ottospace_core::features::Feature;
-use ottospace_core::model::remote::{Grants, Permission, Refused, ToolCalls};
+use ottospace_core::model::remote::{Grants, Message, Permission, Refused, ToolCalls};
 use ottospace_core::talk::Subject;
 use ottospace_core::{Action, Effect, Origin, compose, settings};
 use ottospace_remote::server::{Ask, Call, Config, Reply, Server};
@@ -288,6 +289,11 @@ fn hidden(text: &str, token: &str) -> String {
     }
 }
 
+/// Whether the replies' gate hides a part of `message` (`hidden`): a device sends only what it was shown whole.
+fn cut_message(message: &Message, token: &str) -> bool {
+    [&message.name, &message.who, &message.text, &message.why].iter().any(|s| hidden(s, token) != **s)
+}
+
 /// A `tools` row's calls as a device reads them: hidden in the whole output, then cut. A pass
 /// the cut crossed would pass the replies' gate, which finds whole ones.
 fn cut_calls(mut calls: ToolCalls, token: &str) -> ToolCalls {
@@ -334,6 +340,7 @@ fn refused(why: Refused) -> Reply {
         Refused::Timed => said(409, "the task starts at its time: change it on the Mac"),
         Refused::Idle => said(409, "no turn runs"),
         Refused::Unqueued => said(409, "nothing to send now: no queue, a card waits, or its agent does not run"),
+        Refused::Unsendable => said(409, "it cannot be sent now: its advice says why"),
         Refused::Unasked => {
             said(403, "its agent asks nothing: only a device with control tells it what to do (remote.control)")
         }
@@ -427,7 +434,11 @@ impl Workspace {
             } })),
             // The names a new task's `repo` takes, as the box's `>` picker lists them.
             Ask::Tasks => ok(json!({ "tasks": model.remote_tasks(), "repos": model.remote_repos() })),
-            Ask::Cards => ok(json!({ "cards": model.remote_cards(), "permissions": self.remote_permissions() })),
+            Ask::Cards => ok(json!({
+                "cards": model.remote_cards(),
+                "permissions": self.remote_permissions(),
+                "messages": self.remote_messages(),
+            })),
             Ask::Status => ok(json!(model.remote_status(&self.status_usage))),
             // As read for the Repos section: the device's read runs no gh.
             Ask::Prs => ok(json!({ "repos": model.remote_prs() })),
@@ -461,7 +472,12 @@ impl Workspace {
                 }
                 None => refused(Refused::NotFound),
             },
-            Ask::Answer { .. } | Ask::Message { .. } | Ask::Stop(_) | Ask::QueueSend(_) | Ask::Snooze { .. }
+            Ask::Answer { .. }
+            | Ask::Message { .. }
+            | Ask::Stop(_)
+            | Ask::QueueSend(_)
+            | Ask::Snooze { .. }
+            | Ask::Decide { .. }
                 if !grants.answer =>
             {
                 said(403, "this device may not answer")
@@ -492,6 +508,24 @@ impl Workspace {
                 match effects.iter().any(|effect| matches!(effect, Effect::AgentAnswer { .. })) {
                     true => ok(json!({ "allowed": true })),
                     false => refused(Refused::Stale),
+                }
+            }
+            Ask::Decide { draft, since, send } => {
+                if let Err(why) = model.remote_draft_check(draft, since, send, grants) {
+                    return refused(why);
+                }
+                if send && self.remote_messages().iter().any(|message| message.draft == draft && message.cut) {
+                    return said(409, "a part of it is hidden from a device: send it on the Mac");
+                }
+                // Checked again as it is carried out, as an answer; the reply says where it is now.
+                self.dispatch(Action::RemoteDraft { draft, since, send }, Origin::Remote(grants), window, cx);
+                match self.model.message_draft(draft).map(|draft| draft.status) {
+                    Some(status @ (Status::Queued | Status::Delivered)) if send => ok(json!({ "status": status })),
+                    Some(status @ Status::Declined) if !send => ok(json!({ "status": status })),
+                    Some(Status::Failed) if send => {
+                        said(409, "its agent had ended: it waits in that task's queue for you on the Mac")
+                    }
+                    _ => refused(Refused::Stale),
                 }
             }
             Ask::Input { .. } if !grants.control => {
@@ -570,6 +604,16 @@ impl Workspace {
         asked
     }
 
+    /// The agents' messages waiting for the user. `cut`, as a permission's.
+    fn remote_messages(&self) -> Vec<Message> {
+        let token = self.remote.running.as_ref().map_or("", |running| running.token.as_str());
+        let mut waiting = self.model.remote_messages();
+        for message in &mut waiting {
+            message.cut = cut_message(message, token);
+        }
+        waiting
+    }
+
     /// Task `task`'s workspace (`Model::remote_workspace`) with each tab's title as its header
     /// shows it, and each terminal's screen.
     fn remote_workspace(&self, task: u32) -> Option<Value> {
@@ -637,6 +681,31 @@ mod tests {
         assert_eq!(host("https://example.com:8443/a"), "example.com");
         assert_eq!(host("http://[::1]:80/"), "::1");
         assert_eq!(host("https://h?q@x"), "h");
+    }
+
+    #[test]
+    fn a_message_with_a_part_a_device_is_not_shown_is_cut() {
+        let token = "ab".repeat(32);
+        let message = |name: &str, text: &str| Message {
+            draft: 1,
+            task: 1,
+            host: 1,
+            title: "fix login".into(),
+            since: 1,
+            name: name.into(),
+            to: Some(2),
+            who: "To task 2".into(),
+            reply: None,
+            text: text.into(),
+            why: "it helps".into(),
+            advice: String::new(),
+            ready: true,
+            control: false,
+            cut: false,
+        };
+        assert!(!cut_message(&message("fix login", "the cause is X"), &token));
+        assert!(cut_message(&message("fix login", &format!("open /v1/{token}/")), &token));
+        assert!(cut_message(&message(&token, "the cause is X"), &token));
     }
 
     #[test]

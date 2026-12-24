@@ -1,6 +1,7 @@
 //! `session_send`: an agent's message to another task's agent, sent only by the user's Send on its
-//! row in the sender's conversation. The record and its fence: `crate::drafts`. It reaches an agent ottospace runs, through
-//! that agent's queue: at once if idle, else after its turn. Any other recipient (a session in the
+//! row in the sender's conversation, or on their remote device (`Model::remote_draft_check`). The
+//! record and its fence: `crate::drafts`. It reaches an agent ottospace runs, through that agent's
+//! queue: at once if idle, else after its turn. Any other recipient (a session in the
 //! user's terminal, live or ended) is never written to: the user copies the message.
 
 use super::{Action, Effect, Model};
@@ -305,33 +306,39 @@ impl Model {
                 if !self.draft_row(id).is_some_and(|asks| asks.offers(act)) {
                     return;
                 }
-                let Some(draft) = self.message_draft(id).filter(|d| d.status == Status::Pending).cloned() else {
-                    return;
-                };
-                // Asked again now: its agent may have ended or started, its queue filled. A click that no
-                // longer fits does nothing; the row says what does.
-                match (act, self.draft_way(&draft)) {
-                    (RowAct::Decline, _) => self.draft_set(Some(id), Status::Declined, effects),
-                    (RowAct::Copy, Ok(Way::Copy)) => {
-                        effects.push(Effect::CopyText { text: draft.message() });
-                        self.draft_set(Some(id), Status::Copied, effects);
-                    }
-                    (RowAct::Send, Ok(Way::Now | Way::Queue | Way::Held)) => {
-                        let to = &draft.given.to;
-                        let queued = self.queued(draft.message(), Vec::new());
-                        if let Some(queue) = self.queue_mut(to) {
-                            queue.push(crate::tasks::Queued { draft: Some(id), ..queued });
-                        }
-                        self.draft_set(Some(id), Status::Queued, effects);
-                        // Written at once if it is idle: delivered then.
-                        self.send_queued(to, effects);
-                    }
-                    _ => return,
-                }
-                self.end_snooze(&Subject::Task(draft.from));
+                self.draft_decide(id, act, false, effects);
             }
             _ => {}
         }
+    }
+
+    /// The user's `act` on the waiting draft `id`. `device`: from a remote device without `control`
+    /// (`tasks::Queued::device`).
+    pub(super) fn draft_decide(&mut self, id: u64, act: RowAct, device: bool, effects: &mut Vec<Effect>) {
+        let Some(draft) = self.message_draft(id).filter(|d| d.status == Status::Pending).cloned() else {
+            return;
+        };
+        // Asked again now: its agent may have ended or started, its queue filled. A click that no
+        // longer fits does nothing; the row says what does.
+        match (act, self.draft_way(&draft)) {
+            (RowAct::Decline, _) => self.draft_set(Some(id), Status::Declined, effects),
+            (RowAct::Copy, Ok(Way::Copy)) => {
+                effects.push(Effect::CopyText { text: draft.message() });
+                self.draft_set(Some(id), Status::Copied, effects);
+            }
+            (RowAct::Send, Ok(Way::Now | Way::Queue | Way::Held)) => {
+                let to = &draft.given.to;
+                let queued = self.queued(draft.message(), Vec::new());
+                if let Some(queue) = self.queue_mut(to) {
+                    queue.push(crate::tasks::Queued { device, draft: Some(id), ..queued });
+                }
+                self.draft_set(Some(id), Status::Queued, effects);
+                // Written at once if it is idle: delivered then.
+                self.send_queued(to, effects);
+            }
+            _ => return,
+        }
+        self.end_snooze(&Subject::Task(draft.from));
     }
 
     /// `text` never reached `subject`'s agent: the draft it was, if one, failed. It goes back to
@@ -387,6 +394,7 @@ mod tests {
     use crate::features::Features;
     use crate::model::Origin;
     use crate::model::chat::tests::two_live;
+    use crate::model::remote::{Grants, Refused};
     use crate::tasks::State;
     use crate::transcript::Event;
 
@@ -542,6 +550,103 @@ mod tests {
         assert_eq!(m.draft_way(m.message_draft(1).unwrap()), Ok(Way::Held));
         assert!(sends(&send(&mut m)).is_empty());
         assert!(m.chat(&Subject::Task(b)).unwrap().held);
+        assert_eq!((status(&m, 1), queue(&m, b)), (Some(Status::Queued), vec![Some(1)]));
+    }
+
+    const DEVICE: Grants = Grants { read: true, answer: true, start: true, control: false };
+
+    fn decide(m: &mut Model, draft: u64, send: bool, grants: Grants) -> Vec<Effect> {
+        m.update(Action::RemoteDraft { draft, since: 9, send }.sent_by(Origin::Remote(grants)))
+    }
+
+    /// Nothing on show: a device reads it whole, and its Send is the user's, once.
+    #[test]
+    fn a_device_reads_a_draft_whole_and_sends_it_once() {
+        let (mut m, a, b) = two();
+        draft(&mut m, a, b, "the cause is <X>\nsee log");
+        let shown = (m.active, m.talk.clone());
+        let asked = m.remote_messages();
+        assert_eq!((asked.len(), asked[0].draft, asked[0].task, asked[0].to), (1, 1, a, Some(b)));
+        assert_eq!((&*asked[0].text, &*asked[0].why), ("the cause is <X>\nsee log", "it helps"));
+        assert!(asked[0].ready && !asked[0].control && !asked[0].cut);
+        assert!(asked[0].advice.contains("is idle"), "{}", asked[0].advice);
+        // Neither a device that may only read, nor anyone who is no device.
+        assert!(decide(&mut m, 1, true, Grants { answer: false, ..DEVICE }).is_empty());
+        for origin in [Origin::User, Origin::Socket, Origin::System] {
+            assert!(m.update(Action::RemoteDraft { draft: 1, since: 9, send: true }.sent_by(origin)).is_empty());
+        }
+        assert_eq!(status(&m, 1), Some(Status::Pending));
+        assert_eq!(m.remote_draft_check(9, 9, true, DEVICE), Err(Refused::NotFound));
+        assert_eq!(m.remote_draft_check(1, 8, true, DEVICE), Err(Refused::Stale), "another's id once");
+        // The name in the fence, not the task's since.
+        m.tasks.list[0].title = "another name".into();
+        let name = m.remote_messages()[0].name.clone();
+        assert!(name != "another name" && m.message_draft(1).unwrap().message().contains(&name));
+        for id in [a, b] {
+            m.update(Action::RowSnooze { id, until: u64::MAX });
+        }
+        let before = m.remote_digest();
+        let sent = sends(&decide(&mut m, 1, true, DEVICE));
+        assert_eq!((sent.len(), &sent[0].0), (1, &Subject::Task(b)));
+        assert!(sent[0].1.contains("the cause is &lt;X&gt;"));
+        assert_eq!([a, b].map(|id| m.tasks.get(id).unwrap().snoozed_until()), [None, Some(u64::MAX)]);
+        assert_eq!((status(&m, 1), (m.active, m.talk.clone())), (Some(Status::Delivered), shown));
+        assert!(m.remote_messages().is_empty());
+        assert_ne!(before[1], m.remote_digest()[1], "the cards topic moves");
+        for send in [true, false] {
+            assert_eq!(m.remote_draft_check(1, 9, send, DEVICE), Err(Refused::Stale));
+            assert!(decide(&mut m, 1, send, DEVICE).is_empty());
+        }
+    }
+
+    /// In the order written, never into a full queue, never to an agent ottospace does not run:
+    /// each can still be declined.
+    #[test]
+    fn a_device_sends_no_draft_that_cannot_go_and_declines_any() {
+        let (mut m, a, b) = two();
+        draft(&mut m, a, b, "x");
+        draft(&mut m, a, b, "y");
+        let stays = |m: &mut Model, id| {
+            assert!(!m.remote_messages().iter().find(|asked| asked.draft == id).unwrap().ready);
+            assert_eq!(m.remote_draft_check(id, 9, true, DEVICE), Err(Refused::Unsendable));
+            assert!(decide(m, id, true, DEVICE).is_empty());
+            assert_eq!(status(m, id), Some(Status::Pending));
+        };
+        stays(&mut m, 2);
+        decide(&mut m, 1, false, DEVICE);
+        assert_eq!((status(&m, 1), m.remote_draft_check(2, 9, true, DEVICE)), (Some(Status::Declined), Ok(())));
+        let full = m.queued("y".repeat(crate::model::chat::MAX_QUEUE), Vec::new());
+        m.queue_mut(&Subject::Task(b)).unwrap().push(full);
+        stays(&mut m, 2);
+        m.queue_mut(&Subject::Task(b)).unwrap().clear();
+        m.chat_mut(&Subject::Task(b)).unwrap().transcript.live = false;
+        stays(&mut m, 2);
+        assert!(m.remote_messages()[0].advice.starts_with("On the Mac: Copy"));
+        assert!(sends(&decide(&mut m, 2, false, DEVICE)).is_empty());
+        assert_eq!(status(&m, 2), Some(Status::Declined));
+        draft(&mut m, a, b, "z");
+        m.features = Features::default();
+        assert!(m.remote_messages().is_empty());
+    }
+
+    /// Its recipient asks nothing: sent only with `control`; and one queued before that waits for ↵.
+    #[test]
+    fn a_device_without_control_sends_no_draft_to_an_agent_that_asks_nothing() {
+        let bypass = || Event::Started { session: None, model: None, mode: Some(crate::routines::BYPASS.into()) };
+        let (mut m, a, b) = two();
+        draft(&mut m, a, b, "x");
+        events(&mut m, b, bypass());
+        assert!(m.remote_messages()[0].control);
+        assert_eq!(m.remote_draft_check(1, 9, true, DEVICE), Err(Refused::Unasked));
+        assert!(decide(&mut m, 1, true, DEVICE).is_empty());
+        assert_eq!(sends(&decide(&mut m, 1, true, Grants { control: true, ..DEVICE })).len(), 1);
+        let (mut m, a, b) = two();
+        events(&mut m, b, Event::TurnStarted);
+        draft(&mut m, a, b, "x");
+        decide(&mut m, 1, true, DEVICE);
+        assert_eq!((status(&m, 1), queue(&m, b)), (Some(Status::Queued), vec![Some(1)]));
+        events(&mut m, b, bypass());
+        assert!(sends(&turn_ends(&mut m, b)).is_empty());
         assert_eq!((status(&m, 1), queue(&m, b)), (Some(Status::Queued), vec![Some(1)]));
     }
 
