@@ -83,6 +83,8 @@ composer would send A's words as the user's. Decline and ask A for another draft
 
 The core takes Send, Copy and Decline only from the person, while A's conversation shows the row
 (owner, 2026-12-22: "i tend to just answer the decisions inline").
+The person's remote device may Send or Decline too (`Action::RemoteDraft`,
+[data-model.md](remote-devices/data-model.md)), once it shows the whole message; never Copy.
 
 ### 3. Delivery
 
@@ -118,7 +120,7 @@ inside. `&`, `<`, `>` escaped, as `summary::fence` does, so no tag in the text e
 ### 4. What the state and log keep
 
 The state has each draft's id, from, to, status and time: never `text` or `why` (other agents
-read the state). No socket request gives the words: a pending draft's are on its row alone, a
+read the state). No socket request gives the words: a pending draft's are on its row and in a remote device's `GET cards` alone, a
 delivered message's in the two transcripts (§5). The event log
 records sends, declines and outcomes by id.
 
@@ -172,7 +174,7 @@ Not in this design: a standing "always send from A to B". It would be a separate
 ## Tests (when built)
 
 - Core: `Action::SessionSendDraft`, `SessionSendDecide { draft, revision, choice }` with origins:
-  only `Origin::User` sends or declines; a socket client's key does not. Makers in `prop.rs`;
+  only `Origin::User`, or a remote device with `answer`, sends or declines; a socket client's key does not. Makers in `prop.rs`;
   `check` holds that no draft leaves `pending` for `queued` or `delivered` without a user decision.
 - Core: delivery by B's state, one test per row of the table; a held queue stays held; a full
   queue leaves the draft pending; a failed write marks it `failed`.

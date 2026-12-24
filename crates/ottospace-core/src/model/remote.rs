@@ -7,7 +7,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use serde::Serialize;
 
 use super::{Action, Effect, Kind, Model, Origin, Owner, PaneId};
-use crate::chat_page::{Icon, Look, ProofRow, proof_rows};
+use crate::chat_page::{Icon, Look, ProofRow, RowAct, proof_rows};
 use crate::compose;
 use crate::gist;
 use crate::talk::Subject;
@@ -17,7 +17,7 @@ use crate::transcript::{self, Call, Entry, Notice};
 mod status;
 
 /// What a device may do. `read`: the views below; `answer`: a question card, or a message to a
-/// task's agent; `start`: a new task, its agent started; `control`: type into a terminal, or allow
+/// task's agent, its own or another agent's (`Message`); `start`: a new task, its agent started; `control`: type into a terminal, or allow
 /// a call an agent asks about (each as strong as a shell as the user).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Grants {
@@ -29,7 +29,7 @@ pub struct Grants {
 
 /// Why a device's other action is refused.
 pub const REFUSED: &str = "a remote device may only read, answer a question card, message, stop or snooze a task, \
-                           start a task, or, with control, type in a terminal or allow a call once";
+                           send or decline an agent's message, start a task, or, with control, type in a terminal or allow a call once";
 /// Why a remote action from the user, a client or a timer is refused.
 pub const REMOTES_ALONE: &str = "only a remote device sends a remote action";
 
@@ -39,6 +39,7 @@ pub fn sent_by_devices(action: &Action) -> bool {
         action,
         Action::RemoteAnswer { .. }
             | Action::RemoteAllow { .. }
+            | Action::RemoteDraft { .. }
             | Action::RemoteInput { .. }
             | Action::RemoteMessage { .. }
             | Action::RemoteStop { .. }
@@ -59,6 +60,7 @@ pub fn refusal(action: &Action, origin: Origin) -> Option<&'static str> {
             | Action::RemoteStop { .. }
             | Action::RemoteSendNow { .. }
             | Action::RemoteSnooze { .. }
+            | Action::RemoteDraft { .. }
                 if grants.answer =>
             {
                 None
@@ -104,6 +106,8 @@ pub enum Refused {
     Idle,
     /// Nothing to send now: no queue, a card waits, or its agent does not run.
     Unqueued,
+    /// An agent's message that cannot go now: `Message::advice` says why.
+    Unsendable,
     /// The task's agent asks nothing (`bypassPermissions`, or an armed routine's run that asks
     /// for it): telling it what to do is as strong as a shell, a device's only with `control`.
     Unasked,
@@ -166,6 +170,39 @@ pub struct Permission {
     /// The request: a field and its value a line (`command: git push`).
     pub detail: String,
     /// `detail` is not all of it: allowed on the Mac alone.
+    pub cut: bool,
+}
+
+/// An agent's message to another agent (`session_send`), waiting for the user: a device sends or
+/// declines it by `draft`.
+#[derive(Clone, Debug, PartialEq, Hash, Serialize)]
+pub struct Message {
+    pub draft: u64,
+    /// Whose agent wrote it, and the task it shows under, as a `Card`'s.
+    pub task: TaskId,
+    pub host: TaskId,
+    /// Its host's title.
+    pub title: String,
+    /// When it was drafted (ms since 1970): a Send or Decline names it too.
+    pub since: u64,
+    /// Its writer's name as the recipient reads it: the agent's words too, as they were then.
+    pub name: String,
+    /// The task it is to; none: a session no task has.
+    pub to: Option<TaskId>,
+    /// `To task 7 “fix the login”`.
+    pub who: String,
+    /// `In reply to task 7's message`.
+    pub reply: Option<String>,
+    /// The agent's words, whole, and why its recipient needs them: data.
+    pub text: String,
+    pub why: String,
+    /// What Send does now, or why it cannot.
+    pub advice: String,
+    /// It can be sent now.
+    pub ready: bool,
+    /// Its recipient asks nothing: only a device with `control` sends it.
+    pub control: bool,
+    /// The device is not shown all of it: sent on the Mac alone. The shell's to say, as it hides.
     pub cut: bool,
 }
 
@@ -482,6 +519,35 @@ impl Model {
         self.task_inbox().into_iter().filter_map(permission).collect()
     }
 
+    /// The agents' messages waiting for the user, oldest first.
+    pub fn remote_messages(&self) -> Vec<Message> {
+        let message = |draft: &crate::drafts::Draft| {
+            let asks = self.draft_asks(draft)?;
+            let (who, _, reply, text) = crate::chat_page::draft_words(self, draft);
+            let (host, to) = (self.tasks.host(draft.from), draft.given.to.task());
+            let copy = asks.act == RowAct::Copy;
+            Some(Message {
+                draft: draft.id,
+                task: draft.from,
+                host,
+                title: self.named(&Subject::Task(host)),
+                since: draft.at,
+                name: draft.name.clone(),
+                to,
+                who,
+                reply,
+                text,
+                why: asks.why,
+                // A device has no Copy.
+                advice: if copy { format!("On the Mac: {}", asks.advice) } else { asks.advice },
+                ready: asks.ready && !copy,
+                control: self.draft_unasked(draft),
+                cut: false,
+            })
+        };
+        self.drafts_pending().into_iter().filter_map(message).collect()
+    }
+
     /// The calls of task `task`'s `tools` row `group` (`Line::Tools::group`), their outputs whole
     /// (`ToolCalls::cut`); `None`: no such task, or no group starts there now (read the
     /// conversation again).
@@ -682,7 +748,7 @@ impl Model {
         let cards = self.remote_cards();
         let mut topics = vec![
             ("tasks".to_string(), hash(&(self.remote_tasks(), self.remote_repos()))),
-            ("cards".into(), hash(&(&cards, self.remote_permissions()))),
+            ("cards".into(), hash(&(&cards, self.remote_permissions(), self.remote_messages()))),
             ("status".into(), self.remote_status_topic(cards.len())),
             ("prs".into(), hash(&self.remote_prs())),
             ("agents".into(), hash(&self.remote_agents())),
@@ -732,6 +798,25 @@ impl Model {
         let waits = chat.transcript.live && chat.run == run && chat.front_is(ticket) && !chat.deny;
         let card = chat.transcript.cards.front().filter(|card| waits && card.ask.is_none()).ok_or(Refused::Stale)?;
         if unshown(card) { Err(Refused::Cut) } else { Ok(()) }
+    }
+
+    /// Whether a device's Send (or Decline) of the agent's message `draft` would be taken: as its row's
+    /// on the Mac, and to an agent that asks nothing only with `control`.
+    pub fn remote_draft_check(&self, draft: u64, since: u64, send: bool, grants: Grants) -> Result<(), Refused> {
+        let draft = self.message_draft(draft).ok_or(Refused::NotFound)?;
+        let asks = self.draft_asks(draft).filter(|_| draft.at == since).ok_or(Refused::Stale)?;
+        if !send {
+            return Ok(());
+        }
+        if !asks.offers(RowAct::Send) {
+            return Err(Refused::Unsendable);
+        }
+        if self.draft_unasked(draft) && !grants.control { Err(Refused::Unasked) } else { Ok(()) }
+    }
+
+    /// `draft`'s recipient asks nothing.
+    fn draft_unasked(&self, draft: &crate::drafts::Draft) -> bool {
+        draft.given.to.task().is_some_and(|to| self.remote_unasked(to))
     }
 
     /// Whether a device's message `text` to task `task`'s agent would be taken: sent, or queued
@@ -877,6 +962,12 @@ impl Model {
                 effects.push(Effect::AgentAnswer { task: subject.clone(), ticket, allow: true, message: None });
                 self.end_snooze(&subject);
                 self.chat_state(&subject);
+            }
+            Action::RemoteDraft { draft, since, send } => {
+                if self.remote_draft_check(draft, since, send, grants).is_ok() {
+                    let act = if send { RowAct::Send } else { RowAct::Decline };
+                    self.draft_decide(draft, act, !grants.control, effects);
+                }
             }
             Action::RemoteInput { pane, text } => {
                 if self.remote_input_check(pane).is_ok() && !text.is_empty() {
