@@ -151,6 +151,7 @@ mod markdown;
 mod marks;
 mod mcp;
 mod menus;
+mod mirror;
 mod model_files;
 mod models_read;
 mod motion;
@@ -1755,6 +1756,7 @@ struct Workspace {
     looks: agent_mode::Looks,
     /// Recordings of terminals a task's agent asked for (`pane_record_start`).
     recordings: pane_record::Recordings,
+    mirrors: mirror::Mirrors,
     /// Each web pane's last `web_go`, counted: one waiting on its lookup goes only if still the last.
     web_goes: HashMap<PaneId, u64>,
     /// Panes whose window is gone while their app runs, since when (`drop_closed`).
@@ -2642,6 +2644,7 @@ impl Workspace {
             dictate_ears: None,
             looks: agent_mode::Looks::default(),
             recordings: pane_record::Recordings::default(),
+            mirrors: mirror::Mirrors::default(),
             web_goes: HashMap::new(),
             offer_fixtures: HashMap::new(),
             offer_thumbs: HashMap::new(),
@@ -2676,6 +2679,7 @@ impl Workspace {
                     // Where a page went is the core's (`Action::WebAt`); a paint is drawn.
                     let told = this.update_in(cx, |this, window, cx| {
                         this.web.looked();
+                        this.mirrors_feed();
                         for (pane, url) in this.web.take_went() {
                             this.dispatch(Action::WebAt { pane, url }, Origin::System, window, cx);
                         }
@@ -13366,7 +13370,8 @@ impl Render for Workspace {
         terminal::frame_begun();
         let web_start = Instant::now();
         // A web pane closed: its page closes too; one not on show is hidden, unless a task records or
-        // uses it (it paints on, off screen); the one with the keyboard, in the window that has it, is focused.
+        // uses it, or a device mirrors it (it paints on, off screen); the one with the keyboard, in the
+        // window that has it, is focused.
         let shown = self.model.shown_panes();
         let keyboard = self.model.keyboard_web().filter(|_| window.is_window_active());
         let webs = self.model.panes.iter().filter_map(|p| match &p.kind {

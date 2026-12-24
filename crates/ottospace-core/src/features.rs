@@ -47,10 +47,11 @@ pub enum Feature {
     Calls,
     Apps,
     TerminalEditor,
+    WebMirror,
 }
 
 /// Every flag, in the order the docs and the palette list them.
-pub const ALL: [Feature; 18] = [
+pub const ALL: [Feature; 19] = [
     Feature::SideQuestions,
     Feature::Whisper,
     Feature::Remote,
@@ -69,6 +70,7 @@ pub const ALL: [Feature; 18] = [
     Feature::Calls,
     Feature::Apps,
     Feature::TerminalEditor,
+    Feature::WebMirror,
 ];
 
 /// Flags whose feature is stable now or removed (`REMOVED`): a setting of one is ignored, with a warning.
@@ -151,6 +153,7 @@ impl Feature {
             Feature::Calls => "calls",
             Feature::Apps => "apps",
             Feature::TerminalEditor => "terminal_editor",
+            Feature::WebMirror => "web_mirror",
         }
     }
 
@@ -172,7 +175,8 @@ impl Feature {
             | Feature::Themes
             | Feature::Calls
             | Feature::Apps
-            | Feature::TerminalEditor => Stage::Experimental,
+            | Feature::TerminalEditor
+            | Feature::WebMirror => Stage::Experimental,
             Feature::GhostCursor => Stage::Preview,
         }
     }
@@ -203,6 +207,7 @@ impl Feature {
             Feature::Calls => "Several agents on one task",
             Feature::Apps => "Apps",
             Feature::TerminalEditor => "The editor for programs in terminals",
+            Feature::WebMirror => "Mirror web panes to a device",
         }
     }
 
@@ -268,6 +273,9 @@ impl Feature {
             Feature::Apps => {
                 "Small web pages of your own, each a folder of `~/.ottospace/apps` with an `app.json` and an `index.html`, opened in a pane from the Apps section, in the theme's colours, keeping its data on this Mac, with no network. Made there from a sentence or an HTML file, and changed in the pane (design: docs/ai/apps/plan.md)"
             }
+            Feature::WebMirror => {
+                "A device with remote.control watches a task's web pane as this Mac draws it, signed in as you are, as live video, the ghost cursor (`ghost_cursor`) over it. It taps and scrolls the page as you do. Encrypted"
+            }
         }
     }
 
@@ -296,6 +304,7 @@ impl Feature {
             Feature::Calls => "feature off: calls",
             Feature::Apps => "feature off: apps",
             Feature::TerminalEditor => "feature off: terminal_editor",
+            Feature::WebMirror => "feature off: web_mirror",
         }
     }
 }
@@ -433,6 +442,7 @@ mod tests {
             Feature::Calls,
             Feature::Apps,
             Feature::TerminalEditor,
+            Feature::WebMirror,
         ];
         assert_eq!(Features::default(), Features::all().only(|f| !experimental.contains(&f)), "the previews today");
     }
@@ -467,6 +477,7 @@ mod tests {
                 Feature::Calls,
                 Feature::Apps,
                 Feature::TerminalEditor,
+                Feature::WebMirror
             ])
         );
         assert_eq!(
@@ -487,10 +498,11 @@ mod tests {
                 .with(Feature::Themes, true)
                 .with(Feature::Calls, true)
                 .with(Feature::Apps, true)
-                .with(Feature::TerminalEditor, true),
+                .with(Feature::TerminalEditor, true)
+                .with(Feature::WebMirror, true),
             Features::all()
         );
-        let list = " terminal_editor,apps,calls,themes,usage_limits,side_rail,pr_post,pr_threads,session_send,warm_target,change_dots,ghost_cursor,workers,web_devtools,native_editing,remote,whisper,side_questions ";
+        let list = " web_mirror,terminal_editor,apps,calls,themes,usage_limits,side_rail,pr_post,pr_threads,session_send,warm_target,change_dots,ghost_cursor,workers,web_devtools,native_editing,remote,whisper,side_questions ";
         assert_eq!(Features::parse_list(list).unwrap(), Features::all());
         assert_eq!(Features::parse_list("").unwrap(), Features(Vec::new()));
         assert_eq!(Features::parse_list("code_city,place_box,whisper").unwrap(), Features(vec![Feature::Whisper]));
@@ -545,7 +557,8 @@ mod tests {
                     ("themes", false),
                     ("calls", false),
                     ("apps", false),
-                    ("terminal_editor", false)
+                    ("terminal_editor", false),
+                    ("web_mirror", false)
                 ]
             );
             assert_eq!(m.palette.as_ref().map(|p| p.matches()), Some(Vec::new()), "flags, not commands");
@@ -580,7 +593,7 @@ mod tests {
         assert_eq!(wrong("whisper", &yes), None);
         assert_eq!(
             wrong("bookmarks", &yes).unwrap(),
-            "\"bookmarks\" is not a feature: the features are side_questions, whisper, remote, native_editing, web_devtools, workers, ghost_cursor, change_dots, warm_target, session_send, pr_threads, pr_post, side_rail, usage_limits, themes, calls, apps, terminal_editor"
+            "\"bookmarks\" is not a feature: the features are side_questions, whisper, remote, native_editing, web_devtools, workers, ghost_cursor, change_dots, warm_target, session_send, pr_threads, pr_post, side_rail, usage_limits, themes, calls, apps, terminal_editor, web_mirror"
         );
         assert_eq!(wrong("whisper", &serde_json::json!("on")).unwrap(), "\"whisper\" must be true or false");
         assert!(retired("tabs", &["tabs"]).unwrap().contains("stable now") && retired("routines", RETIRED).is_some());
