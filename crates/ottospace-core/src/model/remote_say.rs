@@ -243,6 +243,7 @@ fn said(why: Refused) -> &'static str {
         Refused::Done => "the task is done",
         Refused::Timed => "the task starts at its time",
         Refused::Unasked => "its agent asks nothing: only a device with control tells it what to do",
+        Refused::Mirror => "mirrors are off",
         Refused::Idle => "no turn runs",
         Refused::Unqueued => "nothing to send now",
         Refused::Stale | Refused::Invalid | Refused::Cut | Refused::Unsendable => "refused",

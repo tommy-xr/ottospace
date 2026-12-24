@@ -94,6 +94,8 @@ cef = { version = "=158.1.0", default-features = false }
 # A web pane's DevTools over a loopback WebSocket (`devtools_bridge.rs`).
 # MIT OR Apache-2.0.
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+# A web pane's mirror to a device (`mirror.rs`): WebRTC with no sockets, threads or clock of its own; Apple's crypto.
+str0m = { version = "=0.26.0", default-features = false, features = ["apple-crypto"] }
 # A web page's frames copied on the GPU (`web::Copier`). GPUI's version, in the lock already.
 metal = "0.29"
 base64 = "0.23"

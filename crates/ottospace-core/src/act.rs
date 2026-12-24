@@ -155,7 +155,13 @@ impl Act {
         }
     }
 
-    fn mark(&self) -> Mark {
+    /// Whether it is over at `now`, the cursor back at the robot: nothing to draw (`ghost`).
+    pub fn over(&self, now: u64) -> bool {
+        self.leaves().is_some_and(|leaves| now >= leaves.saturating_add(BACK_MS))
+    }
+
+    /// What it marks once the cursor is there.
+    pub fn mark(&self) -> Mark {
         match (self.ended, self.target, self.kind) {
             (Some((false, _)), ..) => Mark::Cross,
             (_, None, AppUse::Go) => Mark::Address,
@@ -271,6 +277,8 @@ mod tests {
         let back = ghost(&click, leaves + BACK_MS / 2, false, SPOTS).unwrap();
         assert_eq!((back.mark, back.to, back.moving), (None, Place::Robot, true));
         assert_eq!(ghost(&click, leaves + BACK_MS, false, SPOTS), None);
+        assert!(click.over(leaves + BACK_MS) && !click.over(leaves + BACK_MS - 1));
+        assert!(!act(AppUse::Click, None).over(u64::MAX), "it runs still");
     }
 
     #[test]
