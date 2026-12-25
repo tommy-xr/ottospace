@@ -210,26 +210,27 @@ impl Workspace {
         }
     }
 
-    /// The agent's act on `pane`, for `mirror.js`: its number, box, mark and whether it ended, and
+    /// The agent's act on `pane`, for `mirror.js`: its number, times, box, mark and whether it ended, and
     /// the size of the page (`pixels`) in the box's points. Null: none, or over.
     fn mirror_act(&self, pane: PaneId, pixels: [usize; 2]) -> Value {
         let scale = self.hosted.get(&pane).map_or_else(|| self.web.scale(pane), |app| app.shown_scale as f32);
         let act = self.model.acts.get(&pane).filter(|act| !act.over(now_ms())).map(|act| {
-            // The task's own, as its cursor on the Mac (`ghost::mark_layer`).
+            // The task's own, as its cursor on the Mac; a failure's mark alone is red (`ghost::mark_layer`).
             let task = self.model.tasks.get(act.task);
             let own = theme::identity(task.and_then(|task| task.colour));
-            let colour = if act.mark() == Mark::Cross {
-                crate::look::theme().hex(theme::ERROR)
-            } else {
-                crate::look::theme().light_on(own).0
-            };
+            let colour = crate::look::theme().light_on(own).0;
+            let mark = if act.mark() == Mark::Cross { crate::look::theme().hex(theme::ERROR) } else { colour };
             json!({
                 "id": act.id,
+                "at": act.at,
+                "used": act.used,
                 "target": act.target.map(|r| [r.x, r.y, r.w, r.h]),
                 "ended": act.ended.is_some(),
                 "mark": act.mark().name(),
+                "whole": act.kind.whole(),
                 "words": act::words(act.kind),
                 "colour": format!("#{colour:06x}"),
+                "mark_colour": format!("#{mark:06x}"),
                 "size": pixels.map(|side| side as f32 / scale),
             })
         });
