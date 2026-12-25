@@ -241,11 +241,16 @@ struct Shows {
     crop: f64,
 }
 
+/// The frames every hosted window has sent.
+static FRAMES: AtomicU64 = AtomicU64::new(0);
+
 /// The frame held and what it shows, and what the stream is set to show. One lock: a frame is
 /// checked against, and stamped with, the configuration of its time.
 #[derive(Default)]
 struct Held {
     frame: Option<(Frame, Shows)>,
+    /// Its number, of every window's: a mirror sends each once, though its pane's window be swapped.
+    number: u64,
     asked: Shows,
 }
 
@@ -298,6 +303,7 @@ impl SCStreamOutputTrait for Output {
                 return;
             }
             held.frame = Some((Frame(buffer), held.asked));
+            held.number = FRAMES.fetch_add(1, Relaxed);
             self.0.old.store(false, Relaxed);
             self.0.dirty.store(true, Relaxed);
         }
@@ -342,6 +348,9 @@ struct Hosted {
     /// The stream is stopped while the window is live: a captured window loses quick clicks
     /// (Finder misses double-clicks). Holds what the stream was configured to show then.
     paused: Option<(CGSize, f64)>,
+    /// The stream would not stop as the window went live: it may hold what the user did there, so a
+    /// mirror shows none of it (`Workspace::mirrored`).
+    unstopped: bool,
     pid: i32,
     /// Window corner radius in points, for masking the stream's black corners.
     radius: f64,
@@ -435,6 +444,7 @@ impl Hosted {
             original,
             latest,
             paused: None,
+            unstopped: false,
             stream,
             pid,
             radius,
@@ -596,14 +606,21 @@ impl Hosted {
             return;
         }
         match self.stream.stop_capture() {
-            Ok(()) => self.paused = Some((self.shown, self.shown_crop)),
-            Err(_) => event_log::event("stream_stop_failed", serde_json::json!({ "window": self.window_id })),
+            Ok(()) => (self.paused, self.unstopped) = (Some((self.shown, self.shown_crop)), false),
+            Err(_) => {
+                self.unstopped = true;
+                event_log::event("stream_stop_failed", serde_json::json!({ "window": self.window_id }));
+            }
         }
     }
 
     /// Starts the stream again once the window is parked, configured for what the pane shows.
     /// A failed start stays paused, and the next park tries again.
     fn resume(&mut self, scale: f64) {
+        // Stopped now, so what it sent while the window was live is `old` too.
+        if self.unstopped {
+            self.pause();
+        }
         let Some(streamed) = self.paused else { return };
         // Here, not in `pause`: a frame sent as the stream stopped may land after the stop.
         self.latest.old.store(true, Relaxed);
@@ -622,7 +639,13 @@ impl Hosted {
     }
 
     fn frame(&self) -> Option<CVPixelBuffer> {
-        self.latest.frame.lock().ok()?.frame.as_ref().map(|f| f.0.0.clone())
+        self.numbered().map(|(buffer, _)| buffer)
+    }
+
+    /// The frame held, and its number.
+    fn numbered(&self) -> Option<(CVPixelBuffer, u64)> {
+        let held = self.latest.frame.lock().ok()?;
+        held.frame.as_ref().map(|f| (f.0.0.clone(), held.number))
     }
 
     /// The frame held; and, when it shows another part of the window than the stream now does,

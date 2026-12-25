@@ -45,10 +45,11 @@ pub enum Feature {
     UsageLimits,
     Themes,
     WebMirror,
+    AppMirror,
 }
 
 /// Every flag, in the order the docs and the palette list them.
-pub const ALL: [Feature; 16] = [
+pub const ALL: [Feature; 17] = [
     Feature::SideQuestions,
     Feature::Whisper,
     Feature::Remote,
@@ -65,6 +66,7 @@ pub const ALL: [Feature; 16] = [
     Feature::UsageLimits,
     Feature::Themes,
     Feature::WebMirror,
+    Feature::AppMirror,
 ];
 
 /// Flags whose feature is stable now or removed (`REMOVED`): a setting of one is ignored, with a warning.
@@ -145,6 +147,7 @@ impl Feature {
             Feature::UsageLimits => "usage_limits",
             Feature::Themes => "themes",
             Feature::WebMirror => "web_mirror",
+            Feature::AppMirror => "app_mirror",
         }
     }
 
@@ -165,7 +168,8 @@ impl Feature {
             | Feature::SideRail
             | Feature::UsageLimits
             | Feature::Themes
-            | Feature::WebMirror => Stage::Experimental,
+            | Feature::WebMirror
+            | Feature::AppMirror => Stage::Experimental,
         }
     }
 
@@ -193,6 +197,7 @@ impl Feature {
             Feature::UsageLimits => "Usage limits in the status bar",
             Feature::Themes => "Colour themes",
             Feature::WebMirror => "Mirror web panes to a device",
+            Feature::AppMirror => "Mirror app panes to a device",
         }
     }
 
@@ -252,6 +257,9 @@ impl Feature {
             Feature::WebMirror => {
                 "A device with remote.control watches a task's web pane as this Mac draws it, signed in as you are, as live video, the ghost cursor (`ghost_cursor`) over it. It taps and scrolls the page as you do. Encrypted"
             }
+            Feature::AppMirror => {
+                "A device with remote.control watches an app window in a task's pane, whatever it shows, as live video, the ghost cursor (`ghost_cursor`) over it. It only watches. While you are in the app its picture waits. Encrypted"
+            }
         }
     }
 
@@ -278,6 +286,7 @@ impl Feature {
             Feature::UsageLimits => "feature off: usage_limits",
             Feature::Themes => "feature off: themes",
             Feature::WebMirror => "feature off: web_mirror",
+            Feature::AppMirror => "feature off: app_mirror",
         }
     }
 }
@@ -414,6 +423,7 @@ mod tests {
             Feature::UsageLimits,
             Feature::Themes,
             Feature::WebMirror,
+            Feature::AppMirror,
         ];
         assert_eq!(Features::default(), Features::all().only(|f| !experimental.contains(&f)), "the previews today");
     }
@@ -442,7 +452,8 @@ mod tests {
                 Feature::SideRail,
                 Feature::UsageLimits,
                 Feature::Themes,
-                Feature::WebMirror
+                Feature::WebMirror,
+                Feature::AppMirror
             ])
         );
         assert_eq!(
@@ -462,10 +473,11 @@ mod tests {
                 .with(Feature::SideRail, true)
                 .with(Feature::UsageLimits, true)
                 .with(Feature::Themes, true)
-                .with(Feature::WebMirror, true),
+                .with(Feature::WebMirror, true)
+                .with(Feature::AppMirror, true),
             Features::all()
         );
-        let list = " web_mirror,themes,usage_limits,side_rail,pr_post,pr_threads,session_send,warm_target,change_dots,ghost_cursor,workers,web_devtools,native_editing,remote,whisper,side_questions ";
+        let list = " app_mirror,web_mirror,themes,usage_limits,side_rail,pr_post,pr_threads,session_send,warm_target,change_dots,ghost_cursor,workers,web_devtools,native_editing,remote,whisper,side_questions ";
         assert_eq!(Features::parse_list(list).unwrap(), Features::all());
         assert_eq!(Features::parse_list("").unwrap(), Features(Vec::new()));
         assert_eq!(Features::parse_list("code_city,place_box,whisper").unwrap(), Features(vec![Feature::Whisper]));
@@ -518,7 +530,8 @@ mod tests {
                     ("side_rail", false),
                     ("usage_limits", false),
                     ("themes", false),
-                    ("web_mirror", false)
+                    ("web_mirror", false),
+                    ("app_mirror", false)
                 ]
             );
             assert_eq!(m.palette.as_ref().map(|p| p.matches()), Some(Vec::new()), "flags, not commands");
@@ -543,7 +556,7 @@ mod tests {
         assert_eq!(wrong("whisper", &yes), None);
         assert_eq!(
             wrong("bookmarks", &yes).unwrap(),
-            "\"bookmarks\" is not a feature: the features are side_questions, whisper, remote, native_editing, web_devtools, workers, ghost_cursor, change_dots, warm_target, session_send, pr_threads, pr_post, side_rail, usage_limits, themes, web_mirror"
+            "\"bookmarks\" is not a feature: the features are side_questions, whisper, remote, native_editing, web_devtools, workers, ghost_cursor, change_dots, warm_target, session_send, pr_threads, pr_post, side_rail, usage_limits, themes, web_mirror, app_mirror"
         );
         assert_eq!(wrong("whisper", &serde_json::json!("on")).unwrap(), "\"whisper\" must be true or false");
         assert!(retired("tabs", &["tabs"]).unwrap().contains("stable now") && retired("routines", RETIRED).is_some());

@@ -1,9 +1,11 @@
-// A web pane of the Mac's, watched: its video, and the agent's ghost cursor drawn over it here, so
+// A web or app pane of the Mac's, watched: its video, and the agent's ghost cursor drawn over it here, so
 // it stays sharp and glides at this screen's rate. Its timings are the Mac's (`act.rs`), its marks simpler
 // (`ghost.rs`): no task badge, and the robot and the address stand at the page's top edge.
 const video = document.querySelector('video'), says = document.getElementById('says')
 const ghost = document.getElementById('ghost'), mark = document.getElementById('mark'), chip = document.getElementById('chip')
 const calm = matchMedia('(prefers-reduced-motion: reduce)')
+// Unseen while it has no frame: Android draws a play button on an empty one.
+video.onloadeddata = video.onemptied = e => (video.style.opacity = +(e.type === 'loadeddata'))
 const GLIDE = 300, HOLD = 700, SLIDE = 12
 const wait = ms => new Promise(done => setTimeout(done, ms))
 // The act shown, where the cursor is, and the number of the last act told.
@@ -49,7 +51,9 @@ function draw() {
 // The agent's act on the pane, told beside the video. Null: none, or over (one shown plays out).
 function heard(told) {
   const now = performance.now()
-  if (!told) return void (act && !act.gone && (act = at = null))
+  // The user is in the app on the Mac: its picture waits.
+  says.textContent = told && told.live ? 'In use on the Mac' : ''
+  if (!told || told.live) return void (act && !act.gone && (act = at = null))
   if (told.id !== last) act = { since: now, from: at }
   last = told.id
   if (!act) return

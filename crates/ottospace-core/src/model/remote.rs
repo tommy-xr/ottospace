@@ -112,7 +112,7 @@ pub enum Refused {
     /// The task's agent asks nothing (`bypassPermissions`, or an armed routine's run that asks
     /// for it): telling it what to do is as strong as a shell, a device's only with `control`.
     Unasked,
-    /// A web tab's mirror needs `web_mirror` and `control`.
+    /// A web tab's mirror needs `web_mirror` and `control`; an app pane's, `app_mirror`.
     Mirror,
 }
 
@@ -378,6 +378,13 @@ pub struct TabView {
     /// A web page's address, its query and fragment cut (they may carry a token).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+}
+
+/// What a device watches (`Model::remote_mirror_check`): a page, which it may touch, or an app's window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mirrored {
+    Page,
+    App,
 }
 
 /// `https://example.com/a?token=1#x` is `https://example.com/a`; `user:pass@` is cut too.
@@ -733,24 +740,25 @@ impl Model {
     /// The address (`bare_url`) of web tab `pane` of task `task`'s workspace, if on this Mac: what
     /// a device with `control` may have served to it.
     pub fn remote_page(&self, task: TaskId, pane: PaneId) -> Option<String> {
-        self.remote_web(task, pane).filter(|url| crate::ax_web::on_this_mac(url))
+        self.remote_tab(task, pane)?.url.filter(|url| crate::ax_web::on_this_mac(url))
     }
 
-    /// The address (`bare_url`) of web tab `pane` of task `task`'s workspace: what a device with
-    /// `control` may watch (`web_mirror`).
-    pub fn remote_web(&self, task: TaskId, pane: PaneId) -> Option<String> {
-        let tabs = self.remote_workspace(task)?.panes.into_iter().flat_map(|pane| pane.tabs);
-        tabs.filter(|tab| tab.id == pane).find_map(|tab| tab.url)
+    /// Tab `pane` of task `task`'s workspace, as a device reads it.
+    fn remote_tab(&self, task: TaskId, pane: PaneId) -> Option<TabView> {
+        self.remote_workspace(task)?.panes.into_iter().flat_map(|pane| pane.tabs).find(|tab| tab.id == pane)
     }
 
-    /// Whether a device with `grants` may watch and point at web tab `pane` of task `task`
-    /// (`web_mirror`): asked at its start, and again before each frame and touch.
-    pub fn remote_mirror_check(&self, task: TaskId, pane: PaneId, grants: Grants) -> Result<(), Refused> {
-        let on = [Feature::Remote, Feature::WebMirror].iter().all(|feature| self.features.on(*feature));
-        if !on || !grants.control {
-            return Err(Refused::Mirror);
-        }
-        self.remote_web(task, pane).map(|_| ()).ok_or(Refused::NotFound)
+    /// What a device with `grants` may watch in tab `pane` of task `task`: its web page (`web_mirror`)
+    /// or its app's window (`app_mirror`). Asked at a mirror's start, and before each frame and touch.
+    pub fn remote_mirror_check(&self, task: TaskId, pane: PaneId, grants: Grants) -> Result<Mirrored, Refused> {
+        let on = |feature| grants.control && self.features.on(Feature::Remote) && self.features.on(feature);
+        let tab = self.remote_tab(task, pane).and_then(|tab| self.pane(tab.id));
+        let (shown, feature) = match tab.map(|pane| &pane.kind) {
+            Some(Kind::Web { .. }) => (Mirrored::Page, Feature::WebMirror),
+            Some(Kind::App { .. }) => (Mirrored::App, Feature::AppMirror),
+            _ => return Err(Refused::NotFound),
+        };
+        if on(feature) { Ok(shown) } else { Err(Refused::Mirror) }
     }
 
     /// The terminals of the tasks' workspaces: what a device may watch and, with `control`, type in.
@@ -1507,9 +1515,9 @@ mod tests {
         assert_eq!(served, ["http://localhost:5173/a"], "{tabs:?}");
         assert_eq!(m.remote_page(1, 999), None);
         // Watched, any web tab of the task's is: what is not one, or another task's, is not.
-        assert!(tabs.iter().all(|tab| m.remote_web(1, tab.id) == tab.url));
+        assert!(tabs.iter().all(|tab| m.remote_tab(1, tab.id).unwrap().url == tab.url));
         assert!(tabs.iter().any(|tab| tab.url.is_some() && m.remote_page(1, tab.id).is_none()));
-        assert!(tabs.iter().all(|tab| m.remote_web(2, tab.id).is_none()));
+        assert!(tabs.iter().all(|tab| m.remote_tab(2, tab.id).is_none()));
         assert!(tabs.iter().all(|tab| m.remote_page(2, tab.id).is_none()), "another task's");
         // Mirrored: only with both flags and `control`, and only its own.
         let web = tabs.iter().find(|tab| tab.url.is_some()).unwrap().id;
@@ -1517,9 +1525,22 @@ mod tests {
         m.features = on(false);
         assert_eq!(m.remote_mirror_check(1, web, ALL), Err(Refused::Mirror));
         m.features = on(true);
-        assert_eq!(m.remote_mirror_check(1, web, ALL), Ok(()));
+        assert_eq!(m.remote_mirror_check(1, web, ALL), Ok(Mirrored::Page));
         assert_eq!(m.remote_mirror_check(1, web, Grants { control: false, ..ALL }), Err(Refused::Mirror));
         assert_eq!(m.remote_mirror_check(2, web, ALL), Err(Refused::NotFound));
+        // An app's window by its own flag alone; a terminal by none.
+        let kind = Kind::App { window: 7, title: "Bank".into(), bundle: None, name: "Bank".into() };
+        m.update(Action::Split { axis: crate::layout::Axis::Right, kind }.sent_by(Origin::User));
+        let tabs =
+            |m: &Model| m.remote_workspace(1).unwrap().panes.into_iter().flat_map(|p| p.tabs).collect::<Vec<_>>();
+        let of = |kind| tabs(&m).iter().find(|tab| tab.kind == kind).unwrap().id;
+        let (app, terminal) = (of("app"), of("terminal"));
+        assert_eq!(m.remote_mirror_check(1, app, ALL), Err(Refused::Mirror));
+        m.features = Features::default().with(Feature::Remote, true).with(Feature::AppMirror, true);
+        assert_eq!(m.remote_mirror_check(1, app, ALL), Ok(Mirrored::App));
+        assert_eq!(m.remote_mirror_check(1, web, ALL), Err(Refused::Mirror));
+        assert_eq!(m.remote_mirror_check(1, terminal, ALL), Err(Refused::NotFound));
+        assert_eq!(m.remote_mirror_check(1, app, Grants { control: false, ..ALL }), Err(Refused::Mirror));
     }
 
     /// The start effect, if any, and the task it starts.

@@ -1,16 +1,19 @@
-//! A web pane's mirror (`web_mirror` flag): a device watches it as live H.264 over WebRTC, on the
-//! page `GET tasks/<id>/mirror/<pane>` gives. The pane's frames are the page's own paint
-//! (`web::Pages::latest`), as a recording's: nothing on screen is captured. The ghost cursor goes
-//! beside the video as data, drawn by the device; its taps, moves and scrolling come back the same
-//! way (`Touch`), to the page as the user's own. Each mirror is a thread of its own with one UDP
+//! A web or app pane's mirror (`web_mirror`, `app_mirror` flags): a device watches it as live H.264
+//! over WebRTC, on the page `GET tasks/<id>/mirror/<pane>` gives. A page's frames are its own paint
+//! (`web::Pages::latest`), as a recording's; an app's are its pane's stream (`Hosted`), none while the
+//! user is in it. The ghost cursor goes beside the video as data, drawn by the device; its taps, moves
+//! and scrolling come back the same way (`Touch`), to a page as the user's own, never to an app. Each mirror is a thread of its own with one UDP
 //! socket, on the address the device asked at; it ends with the device, its pane, the flag,
 //! `remote.control` or that address.
 
 use std::net::IpAddr;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::Sender;
 
+use core_video::pixel_buffer::CVPixelBuffer;
 use gpui::MouseButton;
 use ottospace_core::act::{self, Mark};
+use ottospace_core::model::remote::Mirrored;
 use ottospace_core::tasks::TaskId;
 use ottospace_core::{PaneId, theme};
 use ottospace_remote::server::Reply;
@@ -86,6 +89,16 @@ struct Mirror {
     over: bool,
 }
 
+impl Mirror {
+    /// The act, or `live` (the user is in the app), once a change.
+    fn tell(&mut self, act: Value) {
+        if act != self.act {
+            self.line.told(act.to_string());
+            self.act = act;
+        }
+    }
+}
+
 impl Mirrors {
     /// Whether a device watches `pane`: its page paints on, off screen.
     pub(crate) fn watch(&self, pane: PaneId) -> bool {
@@ -97,7 +110,7 @@ impl Workspace {
     /// A device's offer to watch `pane`, checked: `reply` gets the answer once the encoder is up.
     pub(crate) fn mirror_start(
         &mut self,
-        (task, pane): (TaskId, PaneId),
+        (task, pane, shown): (TaskId, PaneId, Mirrored),
         offer: Value,
         here: IpAddr,
         reply: Sender<Reply>,
@@ -106,8 +119,11 @@ impl Workspace {
         if self.mirrors.0.iter().filter(|mirror| !mirror.line.ended()).count() >= MOST {
             return Err("too many mirrors are open");
         }
+        if self.model.live == Some(pane) {
+            return Err("in use on the Mac");
+        }
         let (frame, seq) =
-            self.web.seen(pane, None).ok_or("the page has painted nothing yet: show it once on the Mac")?;
+            self.mirrored(shown, pane, None).ok_or("the pane has painted nothing yet: show it once on the Mac")?;
         let line = wire::start(offer, here, PageFrame(frame), move |answer| {
             let _ = reply.send(seal(answer));
         })?;
@@ -128,16 +144,24 @@ impl Workspace {
         let mut ended = Vec::new();
         mirrors.retain_mut(|mirror| {
             let reached = self.remote.on_address(mirror.here);
-            let theirs = reached && self.model.remote_mirror_check(mirror.task, mirror.pane, grants).is_ok();
-            if !theirs || mirror.line.ended() {
+            let shown = self.model.remote_mirror_check(mirror.task, mirror.pane, grants).ok().filter(|_| reached);
+            let Some(shown) = shown.filter(|_| !mirror.line.ended()) else {
                 ended.push((mirror.pane, mirror.over));
                 return false;
-            }
+            };
             let touched = mirror.line.touched();
+            let seen = self.mirrored(shown, mirror.pane, Some(mirror.seq));
+            // The user is in the app: the device is told, and nothing captured meanwhile is sent, then or after.
+            if self.model.live == Some(mirror.pane) {
+                mirror.seq = seen.map_or(mirror.seq, |(_, seq)| seq);
+                mirror.tell(json!({ "live": true }));
+                return true;
+            }
             // Nothing of the page to show (another came, not painted yet): what the device touched is gone.
-            let Some((frame, seq)) = self.web.seen(mirror.pane, Some(mirror.seq)) else { return true };
-            // A click elsewhere captures the pane while the user annotates: none reaches the page.
-            if self.model.annotated().is_none() {
+            let Some((frame, seq)) = seen else { return true };
+            // A click elsewhere captures the pane while the user annotates: none reaches the page. An app's
+            // window is only watched.
+            if shown == Mirrored::Page && self.model.annotated().is_none() {
                 for touch in touched {
                     mirror.over = touch != Touch::Leave;
                     self.mirror_touch(mirror.pane, touch);
@@ -148,10 +172,7 @@ impl Workspace {
                 mirror.seq = seq;
                 mirror.line.frame(PageFrame(frame));
             }
-            if act != mirror.act {
-                mirror.line.told(act.to_string());
-                mirror.act = act;
-            }
+            mirror.tell(act);
             true
         });
         self.mirrors.0 = mirrors;
@@ -161,6 +182,18 @@ impl Workspace {
                 self.web.touch(pane, [0.; 2], Pointer::Leave);
             }
             self.web.paints(pane, self.web_seen(pane));
+        }
+    }
+
+    /// Pane `pane`'s page or window as the user sees it, and what changes when it does (`Pages::seen`).
+    fn mirrored(&self, shown: Mirrored, pane: PaneId, had: Option<Picture>) -> Option<(CVPixelBuffer, Picture)> {
+        match shown {
+            Mirrored::Page => self.web.seen(pane, had),
+            // One held from before the user was in the app is `old`, until the stream sends another.
+            Mirrored::App => {
+                let app = self.hosted.get(&pane).filter(|app| !app.unstopped && !app.latest.old.load(Relaxed))?;
+                app.numbered().map(|(frame, number)| (frame, (number, false)))
+            }
         }
     }
 
@@ -181,7 +214,7 @@ impl Workspace {
     /// The agent's act on `pane`, for `mirror.js`: its number, box, mark and whether it ended, and
     /// the size of the page (`pixels`) in the box's points. Null: none, or over.
     fn mirror_act(&self, pane: PaneId, pixels: [usize; 2]) -> Value {
-        let scale = self.web.scale(pane);
+        let scale = self.hosted.get(&pane).map_or_else(|| self.web.scale(pane), |app| app.shown_scale as f32);
         let act = self.model.acts.get(&pane).filter(|act| !act.over(now_ms())).map(|act| {
             let colour = if act.mark() == Mark::Cross { theme::ERROR } else { theme::AGENT_ACT };
             json!({

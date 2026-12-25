@@ -346,7 +346,10 @@ fn refused(why: Refused) -> Reply {
         Refused::Full => said(409, "its queue is full"),
         Refused::Done => said(409, "the task is done: open it on the Mac to go on"),
         Refused::Timed => said(409, "the task starts at its time: change it on the Mac"),
-        Refused::Mirror => said(403, "mirrors are off: they need web_mirror and remote.control in the settings"),
+        Refused::Mirror => said(
+            403,
+            "mirrors are off: they need web_mirror (an app's window: app_mirror) and remote.control in the settings",
+        ),
         Refused::Idle => said(409, "no turn runs"),
         Refused::Unqueued => said(409, "nothing to send now: no queue, a card waits, or its agent does not run"),
         Refused::Unsendable => said(409, "it cannot be sent now: its advice says why"),
@@ -386,16 +389,18 @@ impl Workspace {
         self.mirrors_feed();
     }
 
-    /// A device's offer to watch a web pane, answered from the mirror's own thread. The page is the
-    /// user's, signed in as they are: as typing in a terminal.
+    /// A device's offer to watch a web or app pane, answered from the mirror's own thread. The page or
+    /// window is the user's, signed in as they are: as typing in a terminal.
     fn remote_mirror(&mut self, call: Call) {
         let Ask::Mirror { task, pane, offer, here } = call.ask else { return };
-        let refusal = if let Err(why) = self.model.remote_mirror_check(task, pane, self.remote.grants()) {
-            Some(refused(why))
-        } else {
-            let token = self.remote.running.as_ref().map_or(String::new(), |running| running.token.clone());
-            let seal = move |reply| sealed(reply, &token);
-            self.mirror_start((task, pane), offer, here, call.reply.clone(), seal).err().map(|why| said(409, why))
+        let refusal = match self.model.remote_mirror_check(task, pane, self.remote.grants()) {
+            Err(why) => Some(refused(why)),
+            Ok(shown) => {
+                let token = self.remote.running.as_ref().map_or(String::new(), |running| running.token.clone());
+                let seal = move |reply| sealed(reply, &token);
+                let started = self.mirror_start((task, pane, shown), offer, here, call.reply.clone(), seal);
+                started.err().map(|why| said(409, why))
+            }
         };
         if let Some(refusal) = refusal {
             self.remote.answer(&call.reply, refusal);
