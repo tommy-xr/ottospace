@@ -197,7 +197,7 @@ pub(crate) fn aimable(target: Option<Rect>) -> Option<Rect> {
 }
 
 /// An act in a word or two, e.g. for its row in the conversation.
-pub(crate) fn words(kind: AppUse) -> &'static str {
+pub fn words(kind: AppUse) -> &'static str {
     match kind {
         AppUse::Click => "clicked",
         AppUse::Type => "typed",
