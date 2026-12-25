@@ -183,14 +183,18 @@ impl Workspace {
     fn mirror_act(&self, pane: PaneId, pixels: [usize; 2]) -> Value {
         let scale = self.web.scale(pane);
         let act = self.model.acts.get(&pane).filter(|act| !act.over(now_ms())).map(|act| {
-            let colour = if act.mark() == Mark::Cross { theme::ERROR } else { theme::AGENT_ACT };
+            // The task's own, as its cursor on the Mac (`ghost::mark_layer`).
+            let task = self.model.tasks.get(act.task);
+            let own = theme::identity(task.and_then(|task| task.colour));
+            let colour =
+                if act.mark() == Mark::Cross { theme::ERROR.hex() } else { crate::look::theme().light_on(own).0 };
             json!({
                 "id": act.id,
                 "target": act.target.map(|r| [r.x, r.y, r.w, r.h]),
                 "ended": act.ended.is_some(),
                 "mark": act.mark().name(),
                 "words": act::words(act.kind),
-                "colour": format!("#{:06x}", colour.hex()),
+                "colour": format!("#{colour:06x}"),
                 "size": pixels.map(|side| side as f32 / scale),
             })
         });
