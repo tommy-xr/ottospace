@@ -1,10 +1,10 @@
 // A web pane of the Mac's, watched: its video, and the agent's ghost cursor drawn over it here, so
 // it stays sharp and glides at this screen's rate. Its timings are the Mac's (`act.rs`), its marks simpler
-// (`ghost.rs`): no task badge, and the robot and the address stand at the page's top edge.
+// (`ghost.rs`): no tag, and the robot and the address stand at the page's top edge.
 const video = document.querySelector('video'), says = document.getElementById('says')
 const ghost = document.getElementById('ghost'), mark = document.getElementById('mark'), chip = document.getElementById('chip')
 const calm = matchMedia('(prefers-reduced-motion: reduce)')
-const GLIDE = 300, HOLD = 700, SLIDE = 12
+const GLIDE = 300, HOLD = 700, LINGER = 4000, FADE = 300, SLIDE = 12
 const wait = ms => new Promise(done => setTimeout(done, ms))
 // The act shown, where the cursor is, and the number of the last act told.
 let act = null, at = null, last = null
@@ -23,23 +23,26 @@ function draw() {
   // Android pauses it in a headset's long sleep, and leaves it so.
   if (video.srcObject && video.paused) video.play().catch(() => {})
   const now = performance.now()
-  if (act && act.gone && now > act.gone + (calm.matches ? 0 : GLIDE)) act = at = null
+  if (act && act.gone && now > act.gone + LINGER + (calm.matches ? 0 : FADE)) act = at = null
   for (const part of [ghost, mark, chip]) part.style.display = 'none'
   if (!act) return
-  const [w] = act.size, robot = [w - 24, 0], [x, y, wide, high] = act.target || [w * 0.35, 0, 0, 0]
-  const target = [x + wide / 2, y + high / 2], back = act.gone && now > act.gone
-  const [from, to, since] = back ? [target, robot, act.gone] : [act.from || robot, target, act.since]
-  const part = calm.matches ? 1 : Math.min(1, (now - since) / GLIDE), eased = 1 - (1 - part) ** 3
+  const [w, h] = act.size, whole = act.mark === 'whole'
+  // An act on the whole page leaves the cursor where it is, or at the page's top corner.
+  const rest = whole ? act.from || [w - 20, 20] : [w * 0.35, 0], [x, y, wide, high] = act.target || [...rest, 0, 0]
+  const from = act.from || [w - 24, 0], to = [x + wide / 2, y + high / 2]
+  const part = calm.matches ? 1 : Math.min(1, (now - act.since) / GLIDE), eased = 1 - (1 - part) ** 3
   at = [from[0] + (to[0] - from[0]) * eased, from[1] + (to[1] - from[1]) * eased]
-  const [left, top] = place(at, act.size)
-  Object.assign(ghost.style, { display: 'block', fill: act.colour, transform: `translate(${left}px, ${top}px)` })
-  if (part < 1 || back) return
-  // There: its box outlined (a scroll has none), and what the outline does not say.
-  if (act.target && act.mark !== 'sweep') {
-    const [l, t, scale] = place([x, y], act.size)
-    Object.assign(mark.style, { display: 'block', left: `${l - 5}px`, top: `${t - 5}px`, width: `${wide * scale + 6}px`, height: `${high * scale + 6}px`, borderColor: act.colour, background: `${act.colour}1a` })
+  const [left, top] = place(at, act.size), fades = act.gone ? Math.max(0, now - act.gone - LINGER) / FADE : 0
+  Object.assign(ghost.style, { display: 'block', fill: act.colour, opacity: 1 - fades, transform: `translate(${left}px, ${top}px)` })
+  // Its marks go before the cursor, which waits there for the next act.
+  if (part < 1 || (act.gone && now > act.gone)) return
+  // There: its box outlined, or the page just inside its edge, and what the outline does not say.
+  if (act.target || whole) {
+    const [bx, by, bw, bh, out] = whole ? [0, 0, w, h, -3] : [x, y, wide, high, 3]
+    const [l, t, scale] = place([bx, by], act.size)
+    Object.assign(mark.style, { display: 'block', left: `${l - out - 2}px`, top: `${t - out - 2}px`, width: `${bw * scale + 2 * out}px`, height: `${bh * scale + 2 * out}px`, borderColor: act.colour, background: `${act.colour}${whole ? '0a' : '1a'}` })
   }
-  const word = { sweep: '\u21c5', key_cap: '\u2328', caret: '\u2336', cross: '\u2715', words: act.words, address: act.words }[act.mark]
+  const word = { key_cap: '\u2328', cross: '\u2715', whole: act.words, words: act.words, address: act.words }[act.mark]
   if (word) {
     chip.textContent = word
     Object.assign(chip.style, { display: 'block', left: `${left + 26}px`, top: `${top}px`, borderColor: act.colour })
