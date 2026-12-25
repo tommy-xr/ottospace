@@ -36,8 +36,8 @@ pub enum Route {
         task: u32,
         pane: u32,
     },
-    /// `GET tasks/<id>/mirror/<pane>`: the page that watches that web pane (`page/mirror.html`), its
-    /// script, and `POST` there: its WebRTC offer, answered by the shell.
+    /// `GET tasks/<id>/mirror/<pane>`: the page that watches that web or app pane
+    /// (`page/mirror.html`), its script, and `POST` there: its WebRTC offer, answered by the shell.
     MirrorPage,
     MirrorScript,
     Mirror {

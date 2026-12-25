@@ -569,7 +569,7 @@ fn respond(route: Route, body: &[u8], shared: &Shared) -> Vec<u8> {
 /// The phone's page and script, built in.
 const PAGE: &str = include_str!("page/index.html");
 const SCRIPT: &str = include_str!("page/app.js");
-/// A web pane's mirror: the page a device watches it on.
+/// A web or app pane's mirror: the page a device watches it on.
 const MIRROR_PAGE: &str = include_str!("page/mirror.html");
 const MIRROR_SCRIPT: &str = include_str!("page/mirror.js");
 
