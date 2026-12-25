@@ -3203,7 +3203,7 @@ const MAKERS: &[Make] = &[
     },
     // A device's Allow: of the first card of a task's agent (a question's too), or a stray one.
     |g| {
-        let (task, card) = (g.task(), g.card());
+        let (task, card) = (g.task(), g.card().ticket);
         let chat = g.m.chat(&Subject::Task(task));
         let (first, run) = chat.map_or((None, 0), |chat| (chat.transcript.cards.front().map(|c| c.ticket), chat.run));
         let ticket = if g.rng.one_in(4) { card } else { first.unwrap_or(card) };
