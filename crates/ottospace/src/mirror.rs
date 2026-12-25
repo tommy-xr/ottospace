@@ -16,7 +16,6 @@ use ottospace_core::{PaneId, theme};
 use ottospace_remote::server::Reply;
 use serde_json::{Value, json};
 
-use crate::look::Ink;
 use crate::pane_record::{PageFrame, video_size};
 use crate::remote::said;
 use crate::web::{Picture, Pointer};
@@ -186,8 +185,11 @@ impl Workspace {
             // The task's own, as its cursor on the Mac (`ghost::mark_layer`).
             let task = self.model.tasks.get(act.task);
             let own = theme::identity(task.and_then(|task| task.colour));
-            let colour =
-                if act.mark() == Mark::Cross { theme::ERROR.hex() } else { crate::look::theme().light_on(own).0 };
+            let colour = if act.mark() == Mark::Cross {
+                crate::look::theme().hex(theme::ERROR)
+            } else {
+                crate::look::theme().light_on(own).0
+            };
             json!({
                 "id": act.id,
                 "target": act.target.map(|r| [r.x, r.y, r.w, r.h]),
