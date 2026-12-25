@@ -653,6 +653,9 @@ off; WireGuard carries everything, and only the owner's tailnet devices reach th
   Rule 6 is not held for them (they come up to 60 times a second): each is checked by the core
   (`Model::remote_mirror_check`) but is no action. A dialog of macOS's own a tap opens shows on the Mac alone. It ends with the device, the
   pane, either setting, or the network it goes out on leaving `remote.interfaces`.
+- An app pane's window leaves this Mac the same way under a flag of its own, `app_mirror`: it may be any app the
+  user put in the task. The picture is the pane's own stream (`Hosted`), so nothing more is captured; that stops while
+  the user is in the app, and the device is told so. A window macOS does not draw (minimised) shows its last picture. Nothing comes back to the app.
 - A web tab's page on this Mac (`http://localhost:5173/`) leaves it on `POST tasks/<id>/pages/<pane>`
   (`control`: a page may run code, as a terminal does). It is served on a port of its own, on the
   address the device reached, unencrypted; each request needs the page's key, a cookie its first
@@ -710,7 +713,7 @@ says its `text` beside the error, so the device keeps the words.
 | `GET tasks/<id>/conversation` | The task's conversation as the drawer folds it |
 | `GET tasks/<id>/workspace` | Its panes, each a stack of tabs; a terminal tab with its screen |
 | `POST tasks/<id>/pages/<pane>` | Its web tab's page on this Mac, served on a port of its own (`control`). `{"port":52011,"path":"/__ottospace/<key>/"}`: opened on the host the device already has. `422` not `http:` |
-| `GET tasks/<id>/mirror/<pane>` | The page a device watches that web tab on (`web_mirror`). It `POST`s its WebRTC offer there (`control`): the answer, `403` off, `404` no such web tab, `409` nothing painted yet or 4 open |
+| `GET tasks/<id>/mirror/<pane>` | The page a device watches that web tab (`web_mirror`) or app pane (`app_mirror`) on. It `POST`s its WebRTC offer there (`control`): the answer, `403` off, `404` no such tab, `409` nothing painted yet or 4 open |
 | `GET terminals/<pane>` | A task's terminal's screen |
 | `GET tasks/<id>/brief` | Its summarized name, needs line and brief, as the app holds them |
 | `GET tasks/<id>/changes` | Its checkout's files changed from its base, as the review list reads them |
