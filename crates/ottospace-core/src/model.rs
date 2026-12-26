@@ -9855,6 +9855,12 @@ impl Model {
         self.settle_asleep();
         self.settle_rounds(&mut effects);
         self.settle_calls(&mut effects);
+        // A call's agent that ended before its first turn is out only now: its composer takes no more words,
+        // so the keyboard leaves it.
+        let writable = self.talk.as_ref().is_some_and(|talk| self.talk_writable(&talk.task));
+        if let Some(talk) = self.talk.as_mut().filter(|_| !writable) {
+            talk.keys = false;
+        }
         // What a task asks, or its snooze over, is known only now, and moves it to another heading: the
         // list's selection follows its row (seed 45550).
         if let Some(at) = self.list {

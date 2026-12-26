@@ -17778,3 +17778,21 @@ fn a_sleeping_task_is_an_open_one_of_its_project() {
     ])
     .unwrap();
 }
+
+/// A call's agent ended before its first turn: out only once the rounds settle, after the keyboard's
+/// place was, so its closed composer kept the keyboard (calls, seed 35).
+#[test]
+fn the_keyboard_leaves_a_calls_agent_that_ended_unstarted() {
+    replay(&[
+        Action::SetRepoDirs { dirs: RepoDirs { dirs: vec![], fixed: false, worktrees: Some("/w".into()), clone: None } }.sent_by(Origin::User),
+        Action::SetRepos { repos: vec![Repo { name: "app".into(), path: "/code/app".into(), branch: Some("main".into()), worktrees: vec![] }] }.sent_by(Origin::User),
+        restore_tasks("[{\"agent\":null,\"board\":{\"answered\":false,\"began\":0,\"ended\":null,\"members\":[{\"name\":\"claude\",\"seat\":\"making\",\"spent\":0},{\"name\":\"codex\",\"seat\":\"making\",\"spent\":0}],\"no_builds\":false,\"phase\":\"filed\",\"posts\":[],\"shared\":false},\"colour\":0,\"created\":null,\"dismissed\":false,\"id\":1,\"materials\":[],\"paths\":[],\"priority\":2,\"project\":null,\"refs\":[],\"repo\":\"/code/app\",\"resolved\":[],\"session\":null,\"skills\":[],\"state\":\"triaged\",\"title\":\"host\",\"title_generated\":false}]", 0).sent_by(Origin::User),
+        Action::TaskTalk { id: 1 }.sent_by(Origin::User),
+        Action::TalkStart.sent_by(Origin::User),
+        Action::WorktreeAdded { repo: "/code/app".into(), path: "/w/app/steady-badger-codex".into(), asked: "/w/app/steady-badger-codex".into(), fresh: true, repos: vec![Repo { name: "app".into(), path: "/code/app".into(), branch: Some("main".into()), worktrees: vec![Worktree { name: "app".into(), path: "/w/app/steady-badger-claude".into(), branch: Some("steady-badger-claude".into()), locked: false }, Worktree { name: "app".into(), path: "/w/app/steady-badger-codex".into(), branch: Some("steady-badger-codex".into()), locked: false }] }] }.sent_by(Origin::User),
+        Action::AgentStarted { task: Subject::Task(3), session: None, at: 1 }.sent_by(Origin::System),
+        Action::TaskCard { id: 3, ticket: None }.sent_by(Origin::User),
+        Action::AgentExited { task: Subject::Task(3) }.sent_by(Origin::User),
+    ])
+    .unwrap();
+}
