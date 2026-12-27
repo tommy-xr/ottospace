@@ -826,7 +826,8 @@ GET tasks/1/workspace
 {"task":1,"name":"fix the login","focused":3,"panes":[
   {"shown":2,"tabs":[{"id":2,"kind":"conversation","title":"fix the login","task":1}]},
   {"shown":3,"tabs":[{"id":3,"kind":"terminal","title":"~/src/app","screen":{...}},
-                     {"id":4,"kind":"web","title":"example.com","url":"https://example.com/a"}]}],
+                     {"id":4,"kind":"web","title":"example.com","url":"https://example.com/a"}]},
+  {"shown":5,"tabs":[{"id":5,"kind":"app","title":"Notes","size":[900,500]}]}],
  "seq":4,"epoch":"..."}
 
 GET terminals/3   (and a workspace tab's "screen", without "pane")
