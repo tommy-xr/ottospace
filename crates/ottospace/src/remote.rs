@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use gpui::{Context, Window};
 use ottospace_core::drafts::Status;
 use ottospace_core::features::Feature;
-use ottospace_core::model::remote::{Grants, Message, Permission, Refused, ToolCalls};
+use ottospace_core::model::remote::{Grants, Message, Permission, Refused, ToolCalls, Workspace as View};
 use ottospace_core::talk::Subject;
 use ottospace_core::{Action, Effect, Origin, compose, settings};
 use ottospace_remote::server::{Ask, Call, Config, Reply, Server};
@@ -657,7 +657,7 @@ impl Workspace {
     }
 
     /// Task `task`'s workspace (`Model::remote_workspace`) with each tab's title as its header
-    /// shows it, and each terminal's screen.
+    /// shows it, each terminal's screen, and each app's window's size.
     fn remote_workspace(&self, task: u32) -> Option<Value> {
         let view = self.model.remote_workspace(task)?;
         let mut json = json!(view);
@@ -674,13 +674,33 @@ impl Workspace {
             if let Some(terminal) = id.and_then(|id| self.terminals.get(&id)) {
                 tab["screen"] = terminal.remote_screen();
             }
+            if let Some(size) = id.and_then(|id| self.remote_app_size(id)) {
+                tab["size"] = json!(size);
+            }
         }
         Some(json)
     }
 
-    /// The model's topics and each watched terminal's: its output and size.
+    /// What a mirror of app pane `pane` shows of its window, in points: its
+    /// whole frame until it is first drawn.
+    fn remote_app_size(&self, pane: u32) -> Option<[u32; 2]> {
+        let shown = self.hosted.get(&pane)?.shown;
+        let size = [shown.width.round() as u32, shown.height.round() as u32];
+        (!size.contains(&0)).then_some(size)
+    }
+
+    /// The model's topics, a workspace's with its apps' sizes, and each watched terminal's: its
+    /// output and size.
     fn remote_digest(&self) -> Vec<(String, u64)> {
         let mut digest = self.model.remote_digest();
+        if !self.hosted.is_empty() {
+            for (topic, value) in &mut digest {
+                let task = topic.strip_prefix("workspace/").and_then(|task| task.parse().ok());
+                if let Some(view) = task.and_then(|task| self.model.remote_workspace(task)) {
+                    *value = with_sizes(*value, &view, |pane| self.remote_app_size(pane));
+                }
+            }
+        }
         digest.extend(self.remote_changes_digest());
         for pane in self.model.remote_terminals() {
             let Some(terminal) = self.terminals.get(&pane) else { continue };
@@ -698,6 +718,18 @@ impl Workspace {
         }
         digest
     }
+}
+
+/// Workspace `view`'s topic `value`, moved by the `size` of each app in it, if any.
+fn with_sizes(value: u64, view: &View, size: impl Fn(u32) -> Option<[u32; 2]>) -> u64 {
+    let tabs = view.panes.iter().flat_map(|pane| &pane.tabs);
+    let sizes: Vec<_> = tabs.filter_map(|tab| Some((tab.id, size(tab.id)?))).collect();
+    if sizes.is_empty() {
+        return value;
+    }
+    let mut hasher = DefaultHasher::new();
+    (value, sizes).hash(&mut hasher);
+    hasher.finish()
 }
 
 /// `https://me:pw@host:8080/a?x#y`'s `host`: no sign-in, port, path, query or fragment.
@@ -723,6 +755,24 @@ mod tests {
         assert_eq!(host("https://example.com:8443/a"), "example.com");
         assert_eq!(host("http://[::1]:80/"), "::1");
         assert_eq!(host("https://h?q@x"), "h");
+    }
+
+    #[test]
+    fn a_workspaces_topic_moves_with_its_own_apps_sizes() {
+        use ottospace_core::model::remote::{PaneView, TabView};
+        let view = |id| View {
+            task: 1,
+            name: String::new(),
+            focused: None,
+            panes: vec![PaneView {
+                shown: id,
+                tabs: vec![TabView { id, kind: "app", title: String::new(), task: None, url: None }],
+            }],
+        };
+        let topic = |id, wide| with_sizes(7, &view(id), |pane| (pane == 5).then_some([wide, 500]));
+        assert_eq!(topic(5, 900), topic(5, 900));
+        assert_ne!(topic(5, 900), topic(5, 901));
+        assert_eq!(topic(6, 900), 7);
     }
 
     #[test]
