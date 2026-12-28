@@ -77,7 +77,7 @@ pub(crate) fn heard(samples: &[i16], stop: &AtomicBool) -> Result<String, String
             .map_err(|why| format!("the recogniser did not start: {why}"))?;
         feed_all(&|samples| recogniser.feed(samples));
     } else {
-        let recogniser = Recogniser::new(ear, f64::from(wav::RATE), on, |_| {}).map_err(private)?;
+        let recogniser = Recogniser::new(ear, f64::from(wav::RATE), true, on, |_| {}).map_err(private)?;
         feed_all(&|samples| recogniser.feed(samples));
     }
     let until = Instant::now() + WAIT;
