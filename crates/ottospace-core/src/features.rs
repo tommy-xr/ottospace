@@ -287,10 +287,10 @@ impl Feature {
                 "Small web pages of your own, each a folder of `~/.ottospace/apps` with an `app.json` and an `index.html`, opened in a pane from the Apps section, in the theme's colours, keeping its data on this Mac, with no network. Made there from a sentence or an HTML file, and changed in the pane; a repository's own are in its `.ottospace/apps` (design: docs/ai/apps/plan.md)"
             }
             Feature::WebMirror => {
-                "A device with remote.control watches a task's web pane as this Mac draws it, signed in as you are, as live video, the ghost cursor (`ghost_cursor`) over it. It taps and scrolls the page as you do. Encrypted"
+                "A device with remote.control watches a task's web pane as this Mac draws it, signed in as you are, as live video, the ghost cursor over it. It taps and scrolls the page as you do. Encrypted"
             }
             Feature::AppMirror => {
-                "A device with remote.control watches an app window in a task's pane, whatever it shows, as live video, the ghost cursor (`ghost_cursor`) over it. It only watches. While you are in the app its picture waits. Encrypted"
+                "A device with remote.control watches an app window in a task's pane, whatever it shows, as live video, the ghost cursor over it. It only watches. While you are in the app its picture waits. Encrypted"
             }
         }
     }

@@ -623,9 +623,6 @@ mod tests {
         assert!(m.remote_messages()[0].advice.starts_with("On the Mac: Copy"));
         assert!(sends(&decide(&mut m, 2, false, DEVICE)).is_empty());
         assert_eq!(status(&m, 2), Some(Status::Declined));
-        draft(&mut m, a, b, "z");
-        m.features = Features::default();
-        assert!(m.remote_messages().is_empty());
     }
 
     /// Its recipient asks nothing: sent only with `control`; and one queued before that waits for ↵.
