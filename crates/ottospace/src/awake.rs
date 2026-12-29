@@ -7,20 +7,24 @@ use ottospace_core::awake::{Hold, Power, Saved};
 use ottospace_core::settings::Settings;
 use ottospace_core::{Action, Origin};
 
-use crate::{Workspace, config};
+use crate::{Workspace, config, event_log};
+
+/// `kIOReturnNoMemory`: what macOS answers once it holds all the assertions it can.
+const NO_MEMORY: i32 = 0xe000_02bd_u32 as i32;
 
 /// What a test run says powers the Mac: `OTTOSPACE_POWER` (`{"source":"battery","level":15}`), else
-/// the adapter and no battery.
-fn test_power() -> (Power, Option<u8>) {
-    #[derive(serde::Deserialize)]
-    struct Fixture {
-        source: Power,
-        #[serde(default)]
-        level: Option<u8>,
-    }
+/// the adapter and no battery. `"refuse":[1,2]`: macOS refuses the first and second asks for a hold.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct Fixture {
+    source: Power,
+    level: Option<u8>,
+    refuse: Vec<u64>,
+}
+
+fn fixture() -> Fixture {
     let read = std::env::var("OTTOSPACE_POWER").ok();
-    read.and_then(|text| serde_json::from_str::<Fixture>(&text).ok())
-        .map_or((Power::Adapter, None), |f| (f.source, f.level))
+    read.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
 }
 
 /// The settings' pick, for the core: what differs from what it holds. A timed On is kept while
@@ -41,7 +45,10 @@ pub fn from_settings(settings: &Settings, awake: &ottospace_core::awake::Awake) 
 /// before; in a test run, what `OTTOSPACE_POWER` says.
 pub fn launch_power() -> (Power, Option<u8>) {
     match std::env::var_os("OTTOSPACE_E2E") {
-        Some(_) => test_power(),
+        Some(_) => {
+            let made_up = fixture();
+            (made_up.source, made_up.level)
+        }
         None => (Power::Battery, None),
     }
 }
@@ -52,16 +59,29 @@ impl Workspace {
     /// A test run holds none: it counts each.
     pub fn keep_awake(&mut self) {
         let want = self.model.awake.held;
-        if want == self.awake_held {
+        if want == self.awake_held && !self.awake_refused && !self.awake.lapsed() {
             return;
         }
-        if std::env::var_os("OTTOSPACE_E2E").is_some() {
-            self.awake_holds += u64::from(want != Hold::None);
-            self.awake_held = want;
-            return;
+        let made = if std::env::var_os("OTTOSPACE_E2E").is_none() {
+            self.awake.hold(want)
+        } else {
+            let asks = u64::from(want != Hold::None);
+            self.awake_asks += asks;
+            if asks == 1 && fixture().refuse.contains(&self.awake_asks) {
+                Err(NO_MEMORY)
+            } else {
+                self.awake_holds += asks;
+                Ok(())
+            }
+        };
+        // Asked again every 2 s: only the first refusal in a row is logged.
+        if let Err(code) = made
+            && !self.awake_refused
+        {
+            event_log::event("hold_refused", serde_json::json!({ "hold": want, "code": format!("{code:#x}") }));
         }
-        self.awake = ottospace_mac::power::Keeper::hold(want);
-        self.awake_held = self.awake.held();
+        self.awake_refused = made.is_err();
+        self.awake_held = want;
     }
 
     /// `Effect::SaveAwake`: the user's pick, in the settings file.

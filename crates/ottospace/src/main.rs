@@ -1465,9 +1465,12 @@ struct Workspace {
     double_cmds: u64,
     /// The pages opened again by themselves (`pages_lost`; `counts.page_reopens`).
     page_reopens: u64,
-    /// Stay awake's power assertions (`awake`), the hold they make, and in a test run the holds made (`counts.awake_holds`).
+    /// Stay awake's power assertions (`awake`), the hold last asked for, and in a test run the asks and the holds made (`counts.awake_holds`).
     awake: ottospace_mac::power::Keeper,
     awake_held: ottospace_core::awake::Hold,
+    /// macOS refused the hold last asked for: the Curtain says so.
+    awake_refused: bool,
+    awake_asks: u64,
     awake_holds: u64,
     /// The Curtain's asks of macOS and their answers.
     curtain: curtain::Answers,
@@ -2559,6 +2562,8 @@ impl Workspace {
             page_reopens: 0,
             awake: Default::default(),
             awake_held: Default::default(),
+            awake_refused: false,
+            awake_asks: 0,
             awake_holds: 0,
             curtain: Default::default(),
             stall_log: event_log::Streak::default(),
@@ -7063,7 +7068,7 @@ impl Workspace {
             // `NSApplicationPresentationOptions`) and its covers' window level. Null while it is down.
             "curtain_guard": std::env::var_os("OTTOSPACE_E2E").map(|_| self.curtain_guard_state()),
             // Test runs only: what the Curtain draws besides the counts and prompt: its first-use
-            // `note`, the `low_battery` line, its words' `drift` from the middle. Null while it is down.
+            // `note`, the `low_battery` and `hold_refused` lines, its words' `drift` from the middle. Null while it is down.
             "curtain_drawn": std::env::var_os("OTTOSPACE_E2E").map(|_| self.curtain_drawn_state()),
             "curtain_face": std::env::var_os("OTTOSPACE_E2E").map(|_| self.curtain_face_state()),
             "curtain_covers": std::env::var_os("OTTOSPACE_E2E").map(|_| {

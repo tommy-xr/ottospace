@@ -15462,7 +15462,7 @@ fn the_curtain_takes_every_key_and_only_the_systems_yes_lifts_it() {
     });
     // The first one says once that it is not a lock; its words in the middle at first.
     let drawn = |o: &Otto| o.call(json!({"cmd": "state"}))["curtain_drawn"].clone();
-    let first = json!({"note": true, "low_battery": false, "drift": [0.0, 0.0], "city": null, "board": null});
+    let first = json!({"note": true, "low_battery": false, "hold_refused": false, "drift": [0.0, 0.0], "city": null, "board": null});
     assert_eq!(drawn(&otto), first);
     // Another app in front: ottospace brought back (a test run brings nothing forward).
     otto.call(json!({"cmd": "app_activated"}));
@@ -15774,6 +15774,41 @@ fn on_a_low_battery_the_curtain_lets_the_mac_sleep_and_says_how_to_lock() {
     assert!(up["state"]["curtain"].is_object(), "{}", up["state"]["curtain"]);
     assert_eq!(up["curtain_drawn"]["low_battery"], true, "{}", up["curtain_drawn"]);
     assert_eq!(up["counts"]["awake_holds"], 0, "nothing held");
+}
+
+/// macOS refusing the Curtain's hold is said on it until an ask again, about each 2 s, is granted;
+/// logged once each time refusals start.
+#[test]
+#[ignore = "opens a window; run with `cargo e2e`"]
+fn a_refused_hold_is_said_on_the_curtain_until_granted_and_logged_once() {
+    let home = user_folder("curtain-refused", "{}");
+    let refuse = ("OTTOSPACE_POWER", r#"{"source":"adapter","refuse":[1,2,4,5]}"#);
+    let otto = Otto::launch_with("curtain-refused", &[refuse, ("OTTOSPACE_HOME", home.to_str().unwrap())]);
+    let refusals = || {
+        let log = std::fs::read_to_string(home.join("log")).unwrap();
+        log.lines().filter(|line| line.contains("hold_refused")).map(String::from).collect::<Vec<_>>()
+    };
+    for (holds, logged) in [(0, 1), (1, 2)] {
+        let up = otto.user_key("cmd-shift-p d r a w space t h e space c u r t a i n enter");
+        assert_eq!(up["curtain_drawn"]["hold_refused"], true, "{}", up["curtain_drawn"]);
+        assert_eq!(up["counts"]["awake_holds"], holds, "nothing more held");
+        let since = Instant::now();
+        let granted = loop {
+            let state = otto.call(json!({"cmd": "state"}));
+            if state["curtain_drawn"]["hold_refused"] == false {
+                break state;
+            }
+            assert!(since.elapsed() < Duration::from_secs(20), "still refused: {}", state["curtain_drawn"]);
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        assert_eq!(granted["counts"]["awake_holds"], holds + 1, "asked again, and held");
+        assert_eq!(refusals().len(), logged, "{:?}", refusals());
+        otto.user_key("z");
+        let lifted = otto.call(json!({"cmd": "auth_answer", "ok": true}));
+        assert!(lifted["state"]["curtain"].is_null(), "{}", lifted["state"]["curtain"]);
+    }
+    let first = &refusals()[0];
+    assert!(first.contains(r#""hold":"unlocked""#) && first.contains("0xe00002bd"), "{first}");
 }
 
 /// Stay awake: an agent at work holds the Mac awake on the adapter, at the step it starts; not

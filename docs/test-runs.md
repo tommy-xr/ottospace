@@ -23,9 +23,9 @@ long. The rules every test follows are in [AGENTS.md](../AGENTS.md), "Tests". On
   digits `482913`) through the Machines pairing dialog once it opens, for screenshots; read only
   under `OTTOSPACE_E2E`. No worker or socket is involved.
 - `OTTOSPACE_POWER` (`{"source":"battery","level":15}`, else the adapter; `level`, the battery's charge in
-  percent, optional) is what powers the Mac for Stay awake and the Curtain's battery floor,
+  percent, optional; `"refuse":[1,2]`: macOS refuses the first and second asks for a hold) is what powers the Mac for Stay awake and the Curtain's battery floor,
   read only under `OTTOSPACE_E2E`; a test run never reads the real power source and holds no power
-  assertion: `counts.awake_holds` counts the holds asked for.
+  assertion: `counts.awake_holds` counts the holds asked for and not refused.
 - `OTTOSPACE_CURTAIN_BOARD` draws in the window what the Curtain's other displays show beside a city (a test
   run covers none): each repository with an agent, read only under `OTTOSPACE_E2E`.
 - `OTTOSPACE_SKILLS_HOME` (a made-up home) stands for the user's home whose skills folders the Skills
@@ -332,7 +332,7 @@ By one gate (`control::test_refusal`).
 
 - State field `curtain_drawn`: what the Curtain draws besides the counts and prompt while it is up:
   its first-use `note` (once ever, `curtain_noted` in the settings), the `low_battery` line (on
-  battery below 20% its hold is let go) and its words' `drift` from the middle (points; a jump each
+  battery below 20% its hold is let go), the `hold_refused` line (macOS refused its hold) and its words' `drift` from the middle (points; a jump each
   minute, none under `OTTOSPACE_REDUCE_MOTION`), and its `city` (the repository's `name`, `working`, `waiting`,
   `needs_you`, the letters of its name `typed` and how `dark` its turn has it; null with none, the face instead), and its `board`, the other displays' list
   (the letters of its command `typed`, whether it is still `typing`, how many rows are `in`, whether its `cursor`
