@@ -241,7 +241,7 @@ struct Frame(CVPixelBuffer);
 unsafe impl Send for Frame {}
 
 /// The part of the window a stream frame shows: its size in points, below `crop` points.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Shows {
     size: (f64, f64),
     crop: f64,
@@ -652,6 +652,12 @@ impl Hosted {
     fn numbered(&self) -> Option<(CVPixelBuffer, u64)> {
         let held = self.latest.frame.lock().ok()?;
         held.frame.as_ref().map(|f| (f.0.0.clone(), held.number))
+    }
+
+    /// The size shown and the top cut of the frame held, once it is what the stream is set to show.
+    fn settled(&self) -> Option<Shows> {
+        let held = self.latest.frame.lock().ok()?;
+        held.frame.as_ref().map(|(_, shows)| *shows).filter(|shows| *shows == held.asked)
     }
 
     /// The frame held; and, when it shows another part of the window than the stream now does,
@@ -3033,6 +3039,7 @@ impl Workspace {
         // The question gone, however it went: a later quit is no Relaunch.
         self.relaunch &= self.model.confirm.as_ref().is_some_and(|confirm| confirm.quits());
         self.gate_app_acts();
+        self.gate_hands();
         // The box the core opened at an empty place's foot: what ⌘N's would know (`new_task`).
         if closed && self.model.compose_placed() {
             self.model.update(Action::SetRepos { repos: repos::scan() }.sent_by(Origin::System));

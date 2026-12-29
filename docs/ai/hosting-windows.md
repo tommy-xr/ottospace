@@ -17,6 +17,13 @@ Input forwarding to parked windows is a dead end: Chrome ignores `CGEventPostToP
 on screen (tried window-under-pointer fields, private window-local location, HID-state source).
 So interaction means: place the real window over the pane, then replay the click at HID level.
 
+Measured again 2026-12-28 (macOS 26, Chrome 149), for a device's taps (`app_touch`), on windows covered and
+parked: an event with its window's number (field 51) and window-local location reaches a window
+behind, with no focus taken and the pointer still. AppKit takes click and scroll; SwiftUI (Calculator)
+ignores the click but takes `AXPress`; Chrome takes the scroll and ignores the click, even told it has
+focus, and its page's `AXPress` answers success and does nothing. Hit testing
+(`AXUIElementCopyElementAtPosition`) fails for a parked window: the tree is searched instead.
+
 ## One title bar per pane
 
 An app pane shows one bar. Parked: the stream starts below the app's title bar

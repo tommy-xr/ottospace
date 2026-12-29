@@ -52,7 +52,7 @@ pub const NOT_AN_APP: &str = "a web pane is acted on with web_click, web_type, w
 /// Most characters `app_set` writes at once.
 pub const MAX_SET: usize = 4000;
 /// Window buttons an agent never presses: close would give the window back, the rest move it.
-const WINDOW_BUTTONS: &[&str] = &["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton"];
+pub(crate) const WINDOW_BUTTONS: &[&str] = &["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton"];
 /// `web_wait` on an app pane.
 pub const WAITS_ON_PAGES: &str = "web_wait waits on a web pane's page; read an app pane with app_read";
 

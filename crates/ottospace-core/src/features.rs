@@ -50,10 +50,11 @@ pub enum Feature {
     NetworkUsage,
     WebMirror,
     AppMirror,
+    AppTouch,
 }
 
 /// Every flag, in the order the docs and the palette list them.
-pub const ALL: [Feature; 21] = [
+pub const ALL: [Feature; 22] = [
     Feature::SideQuestions,
     Feature::Whisper,
     Feature::Remote,
@@ -75,6 +76,7 @@ pub const ALL: [Feature; 21] = [
     Feature::NetworkUsage,
     Feature::WebMirror,
     Feature::AppMirror,
+    Feature::AppTouch,
 ];
 
 /// Flags whose feature is stable now or removed (`REMOVED`): a setting of one is ignored, with a warning.
@@ -160,6 +162,7 @@ impl Feature {
             Feature::NetworkUsage => "network_usage",
             Feature::WebMirror => "web_mirror",
             Feature::AppMirror => "app_mirror",
+            Feature::AppTouch => "app_touch",
         }
     }
 
@@ -184,7 +187,8 @@ impl Feature {
             | Feature::TerminalEditor
             | Feature::NetworkUsage
             | Feature::WebMirror
-            | Feature::AppMirror => Stage::Experimental,
+            | Feature::AppMirror
+            | Feature::AppTouch => Stage::Experimental,
             Feature::GhostCursor => Stage::Preview,
         }
     }
@@ -218,6 +222,7 @@ impl Feature {
             Feature::NetworkUsage => "Network use in the status bar",
             Feature::WebMirror => "Mirror web panes to a device",
             Feature::AppMirror => "Mirror app panes to a device",
+            Feature::AppTouch => "Touch app panes from a device",
         }
     }
 
@@ -290,7 +295,10 @@ impl Feature {
                 "A device with remote.control watches a task's web pane as this Mac draws it, signed in as you are, as live video, the ghost cursor (`ghost_cursor`) over it. It taps and scrolls the page as you do. Encrypted"
             }
             Feature::AppMirror => {
-                "A device with remote.control watches an app window in a task's pane, whatever it shows, as live video, the ghost cursor (`ghost_cursor`) over it. It only watches. While you are in the app its picture waits. Encrypted"
+                "A device with remote.control watches an app window in a task's pane, whatever it shows, as live video, the ghost cursor (`ghost_cursor`) over it. It only watches (`app_touch`: it taps too). While you are in the app its picture waits. Encrypted"
+            }
+            Feature::AppTouch => {
+                "A device that watches an app window (`app_mirror`) taps and scrolls it as you do, whatever a tap there does. The app stays behind; your pointer and keyboard stay yours. No typing, no menus, and no taps while a popover is open or in a window too large to read. A Chromium or Electron app's page scrolls but takes no taps"
             }
         }
     }
@@ -323,6 +331,7 @@ impl Feature {
             Feature::NetworkUsage => "feature off: network_usage",
             Feature::WebMirror => "feature off: web_mirror",
             Feature::AppMirror => "feature off: app_mirror",
+            Feature::AppTouch => "feature off: app_touch",
         }
     }
 }
@@ -463,6 +472,7 @@ mod tests {
             Feature::NetworkUsage,
             Feature::WebMirror,
             Feature::AppMirror,
+            Feature::AppTouch,
         ];
         assert_eq!(Features::default(), Features::all().only(|f| !experimental.contains(&f)), "the previews today");
     }
@@ -499,7 +509,8 @@ mod tests {
                 Feature::TerminalEditor,
                 Feature::NetworkUsage,
                 Feature::WebMirror,
-                Feature::AppMirror
+                Feature::AppMirror,
+                Feature::AppTouch
             ])
         );
         assert_eq!(
@@ -523,10 +534,11 @@ mod tests {
                 .with(Feature::TerminalEditor, true)
                 .with(Feature::NetworkUsage, true)
                 .with(Feature::WebMirror, true)
-                .with(Feature::AppMirror, true),
+                .with(Feature::AppMirror, true)
+                .with(Feature::AppTouch, true),
             Features::all()
         );
-        let list = " app_mirror,web_mirror,network_usage,terminal_editor,apps,calls,themes,usage_limits,side_rail,pr_post,pr_threads,session_send,warm_target,change_dots,ghost_cursor,workers,web_devtools,native_editing,remote,whisper,side_questions ";
+        let list = " app_touch,app_mirror,web_mirror,network_usage,terminal_editor,apps,calls,themes,usage_limits,side_rail,pr_post,pr_threads,session_send,warm_target,change_dots,ghost_cursor,workers,web_devtools,native_editing,remote,whisper,side_questions ";
         assert_eq!(Features::parse_list(list).unwrap(), Features::all());
         assert_eq!(Features::parse_list("").unwrap(), Features(Vec::new()));
         assert_eq!(Features::parse_list("code_city,place_box,whisper").unwrap(), Features(vec![Feature::Whisper]));
@@ -584,7 +596,8 @@ mod tests {
                     ("terminal_editor", false),
                     ("network_usage", false),
                     ("web_mirror", false),
-                    ("app_mirror", false)
+                    ("app_mirror", false),
+                    ("app_touch", false)
                 ]
             );
             assert_eq!(m.palette.as_ref().map(|p| p.matches()), Some(Vec::new()), "flags, not commands");
@@ -619,7 +632,7 @@ mod tests {
         assert_eq!(wrong("whisper", &yes), None);
         assert_eq!(
             wrong("bookmarks", &yes).unwrap(),
-            "\"bookmarks\" is not a feature: the features are side_questions, whisper, remote, native_editing, web_devtools, workers, ghost_cursor, change_dots, warm_target, session_send, pr_threads, pr_post, side_rail, usage_limits, themes, calls, apps, terminal_editor, network_usage, web_mirror, app_mirror"
+            "\"bookmarks\" is not a feature: the features are side_questions, whisper, remote, native_editing, web_devtools, workers, ghost_cursor, change_dots, warm_target, session_send, pr_threads, pr_post, side_rail, usage_limits, themes, calls, apps, terminal_editor, network_usage, web_mirror, app_mirror, app_touch"
         );
         assert_eq!(wrong("whisper", &serde_json::json!("on")).unwrap(), "\"whisper\" must be true or false");
         assert!(retired("tabs", &["tabs"]).unwrap().contains("stable now") && retired("routines", RETIRED).is_some());

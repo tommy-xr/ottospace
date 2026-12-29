@@ -657,7 +657,8 @@ impl Workspace {
     }
 
     /// Task `task`'s workspace (`Model::remote_workspace`) with each tab's title as its header
-    /// shows it, each terminal's screen, and each app's window's size.
+    /// shows it, each terminal's screen, and each app's window's size and whether a
+    /// device may touch it.
     fn remote_workspace(&self, task: u32) -> Option<Value> {
         let view = self.model.remote_workspace(task)?;
         let mut json = json!(view);
@@ -676,9 +677,17 @@ impl Workspace {
             }
             if let Some(size) = id.and_then(|id| self.remote_app_size(id)) {
                 tab["size"] = json!(size);
+                if self.app_touched() {
+                    tab["touch"] = true.into();
+                }
             }
         }
         Some(json)
+    }
+
+    /// Whether a device's touch reaches an app's window it watches (`Model::remote_app_touch`).
+    fn app_touched(&self) -> bool {
+        self.model.remote_app_touch(self.remote.grants())
     }
 
     /// What a mirror of app pane `pane` shows of its window, in points: its
@@ -694,10 +703,11 @@ impl Workspace {
     fn remote_digest(&self) -> Vec<(String, u64)> {
         let mut digest = self.model.remote_digest();
         if !self.hosted.is_empty() {
+            let touched = self.app_touched();
             for (topic, value) in &mut digest {
                 let task = topic.strip_prefix("workspace/").and_then(|task| task.parse().ok());
                 if let Some(view) = task.and_then(|task| self.model.remote_workspace(task)) {
-                    *value = with_sizes(*value, &view, |pane| self.remote_app_size(pane));
+                    *value = with_sizes(*value, &view, touched, |pane| self.remote_app_size(pane));
                 }
             }
         }
@@ -720,15 +730,16 @@ impl Workspace {
     }
 }
 
-/// Workspace `view`'s topic `value`, moved by the `size` of each app in it, if any.
-fn with_sizes(value: u64, view: &View, size: impl Fn(u32) -> Option<[u32; 2]>) -> u64 {
+/// Workspace `view`'s topic `value`, moved by the `size` of each app in it, and by whether it is
+/// `touched`, if any.
+fn with_sizes(value: u64, view: &View, touched: bool, size: impl Fn(u32) -> Option<[u32; 2]>) -> u64 {
     let tabs = view.panes.iter().flat_map(|pane| &pane.tabs);
     let sizes: Vec<_> = tabs.filter_map(|tab| Some((tab.id, size(tab.id)?))).collect();
     if sizes.is_empty() {
         return value;
     }
     let mut hasher = DefaultHasher::new();
-    (value, sizes).hash(&mut hasher);
+    (value, touched, sizes).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -769,10 +780,11 @@ mod tests {
                 tabs: vec![TabView { id, kind: "app", title: String::new(), task: None, url: None }],
             }],
         };
-        let topic = |id, wide| with_sizes(7, &view(id), |pane| (pane == 5).then_some([wide, 500]));
+        let topic = |id, wide| with_sizes(7, &view(id), false, |pane| (pane == 5).then_some([wide, 500]));
         assert_eq!(topic(5, 900), topic(5, 900));
         assert_ne!(topic(5, 900), topic(5, 901));
         assert_eq!(topic(6, 900), 7);
+        assert_ne!(topic(5, 900), with_sizes(7, &view(5), true, |_| Some([900, 500])));
     }
 
     #[test]
