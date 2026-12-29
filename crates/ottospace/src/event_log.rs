@@ -191,6 +191,8 @@ fn fields_of(event: &str) -> &'static [&'static str] {
         "window_display" => &["display", "size"],
         "window_state" => &["visible", "key"],
         "hidden_wait" => &["key", "n"],
+        // Stay awake's or the Curtain's hold, refused by macOS: which, and its `IOReturn`.
+        "hold_refused" => &["hold", "code"],
         // At a resize (`Workspace::note_resize`): ages in ms, flags 1 or 0.
         "resized" => &["render_ms", "present_ms", "step_ms", "key_ms", "app_key_ms", "link", "visible", "key"],
         "stall" => &["stalled_ms", "n"],
@@ -562,6 +564,7 @@ mod tests {
             ("window_display", json!({ "display": 1, "size": "1728x1117" })),
             ("window_state", json!({ "visible": 0, "key": 1 })),
             ("hidden_wait", json!({ "key": 1, "n": 1 })),
+            ("hold_refused", json!({ "hold": "unlocked", "code": "0x2bd" })),
             ("curtain_sheet", json!({ "level": 102, "after_ms": 40 })),
             (
                 "resized",

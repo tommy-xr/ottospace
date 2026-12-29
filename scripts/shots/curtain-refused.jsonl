@@ -1,0 +1,16 @@
+# The Curtain drawn while macOS refuses its hold: it says the screen may go off and lock.
+{"env":{"OTTOSPACE_POWER":"{\"source\":\"adapter\",\"refuse\":[1,2,3,4,5,6,7,8,9,10,11,12]}"}}
+{"cmd":"split"}
+{"cmd":"task_add","title":"made-up fix","state":"running"}
+{"cmd":"task_add","title":"made-up review","state":"needs_you"}
+{"cmd":"key","keys":"cmd-shift-p","as":"user"}
+{"sleep_ms":500}
+{"keys_typed":"Draw the Curtain"}
+{"sleep_ms":500}
+{"cmd":"key","keys":"enter","as":"user"}
+{"sleep_ms":1500}
+{"cmd":"key","keys":"z","as":"user"}
+{"sleep_ms":1200}
+{"shot":"refused-prompt"}
+{"sleep_ms":5500}
+{"shot":"refused"}

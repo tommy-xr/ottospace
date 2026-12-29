@@ -57,7 +57,7 @@ It never wakes a sleeping Mac, never stops lid-close sleep, never runs `pmset`.
 ## Tests
 
 - Core: each mode × power × working; the grace; On's end; origin refused. A maker in `MAKERS`.
-- A test run holds no assertion: `counts.awake_holds` counts those asked for, the state's `awake`
+- A test run holds no assertion: `counts.awake_holds` counts those asked for and not refused, the state's `awake`
   says the mode and hold. `OTTOSPACE_POWER` (read only under `OTTOSPACE_E2E`,
   `{"source":"battery","charge":25}`) stands for the power source; none named is the adapter.
 - E2E: the menu sets each mode; Auto holds with a working fixture agent, releases on battery.

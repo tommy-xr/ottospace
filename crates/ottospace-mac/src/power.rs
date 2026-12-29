@@ -3,6 +3,7 @@
 
 use std::ffi::c_void;
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use objc2_core_foundation::CFString;
@@ -38,13 +39,14 @@ const NAME: &str = "Taloplex: stay awake";
 struct Assertion(u32);
 
 impl Assertion {
-    fn new(kind: &'static str) -> Option<Self> {
+    /// The error's an `IOReturn`: `0xe00002bd` (no memory) while macOS holds all it can.
+    fn new(kind: &'static str) -> Result<Self, i32> {
         let mut id = 0;
         // SAFETY: valid CFStrings; `id` is written on success.
-        let ok = unsafe {
+        let code = unsafe {
             IOPMAssertionCreateWithName(&CFString::from_static_str(kind), LEVEL_ON, &CFString::from_static_str(NAME), &mut id)
-        } == 0;
-        ok.then(|| Assertion(id))
+        };
+        if code == 0 { Ok(Assertion(id)) } else { Err(code) }
     }
 }
 
@@ -55,54 +57,73 @@ impl Drop for Assertion {
     }
 }
 
-/// The hold the shell keeps: replaced as a whole on each change, released on drop.
+/// The hold the shell keeps, released on drop.
 #[derive(Default)]
 pub struct Keeper {
-    /// The hold made: none if an assertion was refused, so the shell asks again.
-    held: Hold,
-    _assertions: Vec<Assertion>,
-    /// Unlocked: the thread that says the user is active; it ends when this drops.
-    _activity: Option<Sender<()>>,
+    system: Option<Assertion>,
+    display: Option<Assertion>,
+    /// Unlocked: the thread that says the user is active; it ends when its sender drops, or macOS
+    /// refuses it.
+    activity: Option<(Sender<()>, JoinHandle<()>)>,
 }
 
 impl Keeper {
     /// e.g. `Hold::Unlocked`: no idle sleep, display on, user activity now and every 4 minutes.
-    pub fn hold(hold: Hold) -> Self {
-        let kinds: &[&'static str] = match hold {
-            Hold::None => &[],
-            Hold::System => &["PreventUserIdleSystemSleep"],
-            Hold::Unlocked => &["PreventUserIdleSystemSleep", "PreventUserIdleDisplaySleep"],
-        };
-        let assertions: Option<Vec<Assertion>> = kinds.iter().map(|kind| Assertion::new(kind)).collect();
-        let Some(assertions) = assertions else { return Keeper::default() };
-        let activity = (hold == Hold::Unlocked).then(activity);
-        Keeper { held: hold, _assertions: assertions, _activity: activity }
+    /// Refused: macOS's code, what it did grant kept; asked again, only the rest is made.
+    pub fn hold(&mut self, hold: Hold) -> Result<(), i32> {
+        if self.lapsed() {
+            self.activity = None;
+        }
+        if hold < Hold::Unlocked {
+            self.display = None;
+            self.activity = None;
+        }
+        if hold < Hold::System {
+            self.system = None;
+        }
+        if hold >= Hold::System && self.system.is_none() {
+            self.system = Some(Assertion::new("PreventUserIdleSystemSleep")?);
+        }
+        if hold == Hold::Unlocked && self.display.is_none() {
+            self.display = Some(Assertion::new("PreventUserIdleDisplaySleep")?);
+        }
+        if hold == Hold::Unlocked && self.activity.is_none() {
+            self.activity = Some(activity()?);
+        }
+        Ok(())
     }
 
-    pub fn held(&self) -> Hold {
-        self.held
+    /// macOS refused to hear again that the user is active: the hold is to be asked for again.
+    pub fn lapsed(&self) -> bool {
+        self.activity.as_ref().is_some_and(|(_, thread)| thread.is_finished())
     }
 }
 
-/// Says the user is active now (`caffeinate -u`), then each `ACTIVITY_EVERY` until the sender drops.
-fn activity() -> Sender<()> {
+/// Says the user is active now (`caffeinate -u`), then each `ACTIVITY_EVERY` until the sender drops
+/// or macOS refuses. The first refused: macOS's code.
+fn activity() -> Result<(Sender<()>, JoinHandle<()>), i32> {
     let name = CFString::from_static_str(NAME);
     let mut id = 0;
     // SAFETY: a valid CFString; `id` names the same assertion on each call.
-    unsafe { IOPMAssertionDeclareUserActivity(&name, USER_ACTIVE_LOCAL, &mut id) };
+    let code = unsafe { IOPMAssertionDeclareUserActivity(&name, USER_ACTIVE_LOCAL, &mut id) };
+    if code != 0 {
+        return Err(code);
+    }
     let (stop, stopped) = channel::<()>();
-    std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
         let name = CFString::from_static_str(NAME);
         while stopped.recv_timeout(ACTIVITY_EVERY) == Err(RecvTimeoutError::Timeout) {
             // SAFETY: as above.
-            unsafe { IOPMAssertionDeclareUserActivity(&name, USER_ACTIVE_LOCAL, &mut id) };
+            if unsafe { IOPMAssertionDeclareUserActivity(&name, USER_ACTIVE_LOCAL, &mut id) } != 0 {
+                break;
+            }
         }
         if id != 0 {
             // SAFETY: an id `IOPMAssertionDeclareUserActivity` gave.
             unsafe { IOPMAssertionRelease(id) };
         }
     });
-    stop
+    Ok((stop, thread))
 }
 
 /// What powers the Mac now: the adapter only when macOS says so; a battery, a UPS or no answer

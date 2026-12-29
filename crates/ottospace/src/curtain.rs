@@ -46,6 +46,7 @@ const NAME: f32 = 56.;
 const COUNTS: f32 = 20.;
 const EDGE: f32 = 72.;
 const NOTE: &str = "The Curtain is not a lock: Force Quit gets past it · ⌃⌘Q locks your Mac";
+const REFUSED: &str = "macOS refused to keep the screen on: your Mac may sleep and lock · ⌃⌘Q locks it";
 /// The eyes' warm ivory (the mockup's).
 const IVORY: u32 = 0xecebe8;
 
@@ -66,6 +67,8 @@ pub(crate) struct Shows {
     note: bool,
     /// Its hold let go on a low battery: `⌃⌘Q locks it` (`Model::curtain_low_battery`).
     low: bool,
+    /// macOS refused its hold, some or all (`Workspace::awake_refused`): the screen may go off and lock.
+    refused: bool,
     /// Where its words sit from the middle (`rules::drift`), in points.
     drift: (f32, f32),
     /// A city, in place of the face.
@@ -434,7 +437,7 @@ impl Workspace {
         }
         let covers = std::mem::take(&mut self.curtain.wanted);
         let drift = rules::drift(curtain.since, now_ms(), false);
-        let shows = self.curtain.shown.unwrap_or(Shows { note: false, low: false, drift, city: false });
+        let shows = self.curtain.shown.unwrap_or(Shows { note: false, low: false, refused: false, drift, city: false });
         self.curtain.lifting =
             Some(Lifting { at: Instant::now(), shows, covers, city: city.map(|dir| (curtain, dir)) });
         // Clicks pass through its windows at once, not from their next paint.
@@ -553,10 +556,13 @@ impl Workspace {
         self.curtain_face_wake(cx);
     }
 
-    /// What it draws now besides the counts and prompt: its note, the low battery's line, its drift.
+    /// What it draws now besides the counts and prompt: its note, the low battery's or refused hold's line, its drift.
     pub(crate) fn curtain_shows(&self, curtain: &Curtain) -> Shows {
         let drift = rules::drift(curtain.since, now_ms(), crate::dial::calm());
-        Shows { note: curtain.note, low: self.model.curtain_low_battery(), drift, city: curtain.city }
+        let low = self.model.curtain_low_battery();
+        // Only the Curtain's own: Stay awake's, on a low battery, may ask for less.
+        let refused = self.awake_refused && self.model.awake.held == ottospace_core::awake::Hold::Unlocked;
+        Shows { note: curtain.note, low, refused, drift, city: curtain.city }
     }
 
     /// What a test run's curtain draws besides the counts and prompt; null while it is down.
@@ -579,7 +585,7 @@ impl Workspace {
                 let rows: Vec<_> = listed.iter().map(row).collect();
                 let shown = look.rows.min(rules::board::page(listed).len());
                 let board = (!rows.is_empty()).then(|| serde_json::json!({ "typed": look.typed, "typing": look.rows == 0, "in": shown, "cursor": look.cursor, "rows": rows }));
-                serde_json::json!({ "board": board, "note": shows.note, "low_battery": shows.low, "drift": [shows.drift.0, shows.drift.1], "city": city })
+                serde_json::json!({ "board": board, "note": shows.note, "low_battery": shows.low, "hold_refused": shows.refused, "drift": [shows.drift.0, shows.drift.1], "city": city })
             }
             None => serde_json::Value::Null,
         }
@@ -706,7 +712,8 @@ impl Workspace {
             .child(title)
             .child(counts)
             .children(shows.note.then(|| small(theme::TEXT).child(NOTE)))
-            .children(shows.low.then(|| small(theme::WARNING).child(self.curtain_low_words())));
+            .children(shows.low.then(|| small(theme::WARNING).child(self.curtain_low_words())))
+            .children(shows.refused.then(|| small(theme::WARNING).child(REFUSED)));
         let asks = div()
             .absolute()
             .inset_0()
@@ -780,7 +787,7 @@ impl Workspace {
         }
     }
 
-    /// The face, the counts, the note and low battery's line, the prompt as much as shows: its room
+    /// The face, the counts, the note, low battery's and a refused hold's line, the prompt as much as shows: its room
     /// kept while hidden, so the face never moves as it comes and goes.
     fn words(&self, base: Div, face: Face, shows: Shows, prompt: f32) -> Div {
         let counts = self.model.agents().text(false);
@@ -798,6 +805,7 @@ impl Workspace {
             .child(line(counts, theme::MUTED))
             .children(shows.note.then(|| line(NOTE.into(), theme::TEXT)))
             .children(shows.low.then(|| line(self.curtain_low_words().into(), theme::WARNING)))
+            .children(shows.refused.then(|| line(REFUSED.into(), theme::WARNING)))
             .child(prompt_box().opacity(prompt));
         base.flex().items_center().justify_center().child(words)
     }

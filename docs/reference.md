@@ -2132,7 +2132,7 @@ then does nothing (a toast says so). A preference is a normal setting.
   menu bar when the sheet is above them (its level is logged, `curtain_sheet`); a sheet not found
   within a second, under it whatever its level. A click on it brings Taloplex forward, so keys go
   to it. On battery below 20% it holds the Mac awake no more (it may sleep and lock) and says
-  `⌃⌘Q locks it`. It fades in as drawn. Its face, two eye shapes over the counts, is mostly hidden:
+  `⌃⌘Q locks it`; so too while macOS refuses to keep the screen on, asked again about every 2 s. It fades in as drawn. Its face, two eye shapes over the counts, is mostly hidden:
   every 45 to 90 s it peeks (fades in, looks left, looks right, blinks, fades out); a key or click
   brings it in at once, squinting, with the prompt, and 5 s with no input fades both out. Moving the
   pointer brings it in calm, never the prompt, and it follows the pointer across every display (the
@@ -3009,6 +3009,7 @@ Only you can read it (0600). At 1 MB it becomes `log.1` and the one before goes:
 | `window_display` | The window is on another display: its number and size |
 | `window_state` | macOS says the window shows (`visible`, 1 or 0) or it has the keyboard (`key`, 1 or 0): written when either changes |
 | `hidden_wait` | Something waited 750 ms to be drawn while macOS said the window was hidden (GPUI draws none then; Taloplex does not kick it): `key`, `n` as `stall`'s |
+| `hold_refused` | macOS refused Stay awake's or the Curtain's hold, or a part of it: `hold`, `code` (its `IOReturn`; `0xe00002bd`: it holds all the assertions it can). Once each time refusals start, not at each ask again |
 | `stall` | The window had something to draw for `stalled_ms` and presented nothing (no frame handed to the GPU); Taloplex has it draw again. `n`: stalls in a row (a minute with none starts over), written the 1st, 2nd, 4th, 8th.. |
 | `redrawn` | Frames came again after a written stall: `kicks`, `lasted_ms`, its `n` |
 | `resized` | The window's size changed after holding a second (a user's resize, the way out of a frozen window), as of that change: ms since our last render (`render_ms`), since a drawable was last handed to the GPU (`present_ms`), since the display link last stepped (`step_ms`), since a key down last reached GPUI's view (`key_ms`, an input method's too) and since the window received one (`app_key_ms`, a monitor ahead of it); `link` (a display link started), `visible`, `key`, 1 or 0. Keys came with no present since: drawing stopped (`step_ms` says whether the link still ticks); `app_key_ms` well under `key_ms`: keys never reached GPUI |
