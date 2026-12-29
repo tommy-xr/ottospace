@@ -42,6 +42,13 @@ pub fn is_frontmost(pid: i32) -> bool {
     copy_attr(&app, "AXFrontmost").and_then(|v| v.downcast::<CFBoolean>().ok()).is_some_and(|front| front.as_bool())
 }
 
+/// True once the app with this pid says it is not the front app: false where it does not answer soon.
+pub fn is_behind(pid: i32) -> bool {
+    let app = unsafe { AXUIElement::new_application(pid) };
+    unsafe { app.set_messaging_timeout(0.25) };
+    copy_attr(&app, "AXFrontmost").and_then(|v| v.downcast::<CFBoolean>().ok()).is_some_and(|front| !front.as_bool())
+}
+
 /// As `is_frontmost`, asked of AppKit, not of the app: a hung app costs no wait.
 pub fn is_active(pid: i32) -> bool {
     NSRunningApplication::runningApplicationWithProcessIdentifier(pid).is_some_and(|app| app.isActive())

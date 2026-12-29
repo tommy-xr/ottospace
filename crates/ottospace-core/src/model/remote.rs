@@ -380,11 +380,12 @@ pub struct TabView {
     pub url: Option<String>,
 }
 
-/// What a device watches (`Model::remote_mirror_check`): a page, which it may touch, or an app's window.
+/// What a device watches (`Model::remote_mirror_check`): a page, which it may touch, or an app's
+/// window, which it may with `app_touch`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mirrored {
     Page,
-    App,
+    App { touch: bool },
 }
 
 /// `https://example.com/a?token=1#x` is `https://example.com/a`; `user:pass@` is cut too.
@@ -751,14 +752,22 @@ impl Model {
     /// What a device with `grants` may watch in tab `pane` of task `task`: its web page (`web_mirror`)
     /// or its app's window (`app_mirror`). Asked at a mirror's start, and before each frame and touch.
     pub fn remote_mirror_check(&self, task: TaskId, pane: PaneId, grants: Grants) -> Result<Mirrored, Refused> {
-        let on = |feature| grants.control && self.features.on(Feature::Remote) && self.features.on(feature);
         let tab = self.remote_tab(task, pane).and_then(|tab| self.pane(tab.id));
         let (shown, feature) = match tab.map(|pane| &pane.kind) {
             Some(Kind::Web { .. }) => (Mirrored::Page, Feature::WebMirror),
-            Some(Kind::App { .. }) => (Mirrored::App, Feature::AppMirror),
+            Some(Kind::App { .. }) => (Mirrored::App { touch: self.remote_app_touch(grants) }, Feature::AppMirror),
             _ => return Err(Refused::NotFound),
         };
-        if on(feature) { Ok(shown) } else { Err(Refused::Mirror) }
+        if self.remote_mirrors(feature, grants) { Ok(shown) } else { Err(Refused::Mirror) }
+    }
+
+    /// Whether a touch from a device with `grants` reaches the app's window it watches (`app_touch`).
+    pub fn remote_app_touch(&self, grants: Grants) -> bool {
+        self.remote_mirrors(Feature::AppMirror, grants) && self.features.on(Feature::AppTouch)
+    }
+
+    fn remote_mirrors(&self, feature: Feature, grants: Grants) -> bool {
+        grants.control && self.features.on(Feature::Remote) && self.features.on(feature)
     }
 
     /// The terminals of the tasks' workspaces: what a device may watch and, with `control`, type in. Never
@@ -1552,7 +1561,13 @@ mod tests {
         let (app, terminal) = (of("app"), of("terminal"));
         assert_eq!(m.remote_mirror_check(1, app, ALL), Err(Refused::Mirror));
         m.features = Features::default().with(Feature::Remote, true).with(Feature::AppMirror, true);
-        assert_eq!(m.remote_mirror_check(1, app, ALL), Ok(Mirrored::App));
+        assert_eq!(m.remote_mirror_check(1, app, ALL), Ok(Mirrored::App { touch: false }));
+        let watched = m.features.clone();
+        m.features = watched.clone().with(Feature::AppTouch, true);
+        assert_eq!(m.remote_mirror_check(1, app, ALL), Ok(Mirrored::App { touch: true }));
+        m.features = Features::default().with(Feature::Remote, true).with(Feature::AppTouch, true);
+        assert_eq!(m.remote_mirror_check(1, app, ALL), Err(Refused::Mirror), "touched only where watched");
+        m.features = watched;
         assert_eq!(m.remote_mirror_check(1, web, ALL), Err(Refused::Mirror));
         assert_eq!(m.remote_mirror_check(1, terminal, ALL), Err(Refused::NotFound));
         assert_eq!(m.remote_mirror_check(1, app, Grants { control: false, ..ALL }), Err(Refused::Mirror));

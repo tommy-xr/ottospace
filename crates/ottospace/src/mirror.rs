@@ -2,13 +2,17 @@
 //! over WebRTC, on the page `GET tasks/<id>/mirror/<pane>` gives. A page's frames are its own paint
 //! (`web::Pages::latest`), as a recording's; an app's are its pane's stream (`Hosted`), none while the
 //! user is in it. The ghost cursor goes beside the video as data, drawn by the device; its taps, moves
-//! and scrolling come back the same way (`Touch`), to a page as the user's own, never to an app. Each mirror is a thread of its own with one UDP
+//! and scrolling come back the same way (`Touch`), to a page as the user's own, to an app's window behind
+//! as it stands (`app_touch`, `Hand`). Each mirror is a thread of its own with one UDP
 //! socket, on the address the device asked at; it ends with the device, its pane, the flag,
 //! `remote.control` or that address.
 
 use std::net::IpAddr;
-use std::sync::atomic::Ordering::Relaxed;
-use std::sync::mpsc::Sender;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::{Relaxed, SeqCst};
+use std::sync::mpsc::{Sender, SyncSender, sync_channel};
+use std::time::{Duration, Instant};
 
 use core_video::pixel_buffer::CVPixelBuffer;
 use gpui::MouseButton;
@@ -16,6 +20,7 @@ use ottospace_core::act::{self, Mark};
 use ottospace_core::model::remote::Mirrored;
 use ottospace_core::tasks::TaskId;
 use ottospace_core::{PaneId, theme};
+use ottospace_mac::{app_touch, ax};
 use ottospace_remote::server::Reply;
 use serde_json::{Value, json};
 
@@ -86,6 +91,97 @@ struct Mirror {
     act: Value,
     /// Whether the device's pointer is over the page, the last it told.
     over: bool,
+    hand: Option<Hand>,
+    /// The app's window as it last stood, and since when.
+    stood: Option<(Stands, Instant)>,
+}
+
+/// What reaches an app's window for a device, in order, on a thread of its own: a tap waits for the
+/// app. Dropped, or the user in the app (any window of it), nothing more goes.
+struct Hand {
+    to: SyncSender<(Instant, Reach)>,
+    go: Arc<AtomicBool>,
+    app: Stands,
+}
+
+/// An app's window as the frame its device was last sent shows it: its process and id, the size shown and the title bar cut, in points.
+#[derive(Clone, Copy, PartialEq)]
+struct Stands {
+    pid: i32,
+    id: u32,
+    size: [f64; 2],
+    crop: f64,
+}
+
+/// A tap, or a scroll by `by`, at `at`, in points of the window.
+struct Reach {
+    at: [f64; 2],
+    by: Option<[f64; 2]>,
+}
+
+impl Hand {
+    /// One older (the app was busy) is dropped: what it was meant for may be gone.
+    const LATE: Duration = Duration::from_secs(1);
+    /// How long the device may still show the window as it stood before.
+    const SETTLE: Duration = Duration::from_millis(500);
+    const WAITING: usize = 32;
+
+    fn new(app: Stands) -> Option<Self> {
+        let ((to, reaches), go) = (sync_channel::<(Instant, Reach)>(Self::WAITING), Arc::new(AtomicBool::new(true)));
+        let (may, Stands { pid, id, .. }) = (go.clone(), app);
+        let run = move || {
+            // What is left of a scroll under a point.
+            let mut rest = [0.; 2];
+            for (told, Reach { at, by }) in reaches {
+                // The app is asked first: what may have changed as it answered, last.
+                let go = || ax::is_behind(pid) && may.load(SeqCst) && told.elapsed() < Self::LATE;
+                if !may.load(SeqCst) || told.elapsed() >= Self::LATE {
+                    continue;
+                }
+                let done = match by {
+                    Some(by) => match whole(&mut rest, by) {
+                        [0, 0] => continue,
+                        by => app_touch::scroll(pid, id, at, by, go),
+                    },
+                    None => app_touch::tap(pid, id, at, go),
+                };
+                if let Err(why) = done {
+                    eprintln!("mirror: a device's touch: {why}");
+                }
+            }
+        };
+        std::thread::Builder::new().name("mirror-hand".into()).spawn(run).ok()?;
+        Some(Self { to, go, app })
+    }
+}
+
+/// The whole points of `by` and what `rest` had, the rest kept.
+fn whole(rest: &mut [f64; 2], by: [f64; 2]) -> [i32; 2] {
+    [0, 1].map(|i| {
+        let sum = rest[i] + by[i];
+        rest[i] = sum.fract();
+        sum.trunc() as i32
+    })
+}
+
+impl Stands {
+    /// Where `touch` is in the window; none for the pointer's own moves.
+    fn reach(&self, touch: Touch) -> Option<Reach> {
+        let points = |part: [f32; 2]| [0, 1].map(|i| f64::from(part[i]) * self.size[i]);
+        let (at, by) = match touch {
+            Touch::Tap { at } => (at, None),
+            Touch::Scroll { at, by } => (at, Some(points(by))),
+            Touch::Move { .. } | Touch::Leave => return None,
+        };
+        let [x, y] = points(at);
+        Some(Reach { at: [x, y + self.crop], by })
+    }
+}
+
+impl Drop for Hand {
+    fn drop(&mut self) {
+        self.go.store(false, SeqCst);
+    }
 }
 
 impl Mirror {
@@ -126,7 +222,17 @@ impl Workspace {
         let line = wire::start(offer, here, PageFrame(frame), move |answer| {
             let _ = reply.send(seal(answer));
         })?;
-        self.mirrors.0.push(Mirror { task, pane, here, line, seq, act: Value::Null, over: false });
+        self.mirrors.0.push(Mirror {
+            task,
+            pane,
+            here,
+            line,
+            seq,
+            act: Value::Null,
+            over: false,
+            hand: None,
+            stood: None,
+        });
         // A page off show paints from now on (`Mirrors::watch`).
         self.web.paints(pane, self.web_seen(pane));
         Ok(())
@@ -152,19 +258,48 @@ impl Workspace {
             let seen = self.mirrored(shown, mirror.pane, Some(mirror.seq));
             // The user is in the app: the device is told, and nothing captured meanwhile is sent, then or after.
             if self.model.live == Some(mirror.pane) {
+                mirror.hand = None;
                 mirror.seq = seen.map_or(mirror.seq, |(_, seq)| seq);
                 mirror.tell(json!({ "live": true }));
                 return true;
             }
             // Nothing of the page to show (another came, not painted yet): what the device touched is gone.
-            let Some((frame, seq)) = seen else { return true };
-            // A click elsewhere captures the pane while the user annotates: none reaches the page. An app's
-            // window is only watched.
-            if shown == Mirrored::Page && self.model.annotated().is_none() {
-                for touch in touched {
-                    mirror.over = touch != Touch::Leave;
-                    self.mirror_touch(mirror.pane, touch);
+            let Some((frame, seq)) = seen else {
+                mirror.hand = None;
+                return true;
+            };
+            // A click elsewhere captures the pane while the user annotates: none reaches it.
+            let touched = if self.model.annotated().is_none() {
+                touched
+            } else {
+                mirror.hand = None;
+                Vec::new()
+            };
+            match shown {
+                Mirrored::Page => {
+                    for (_, touch) in touched {
+                        mirror.over = touch != Touch::Leave;
+                        self.mirror_touch(mirror.pane, touch);
+                    }
                 }
+                Mirrored::App { touch: true } => {
+                    let app = self.app_stands(mirror.pane);
+                    if app != mirror.stood.map(|(stood, _)| stood) {
+                        mirror.hand = None;
+                        mirror.stood = app.map(|app| (app, Instant::now()));
+                    }
+                    for (told, touch) in touched {
+                        let Some((app, since)) = mirror.stood else { break };
+                        let Some(reach) = app.reach(touch).filter(|_| told > since + Hand::SETTLE) else { continue };
+                        if mirror.hand.is_none() {
+                            mirror.hand = Hand::new(app);
+                        }
+                        if let Some(hand) = &mirror.hand {
+                            let _ = hand.to.try_send((told, reach));
+                        }
+                    }
+                }
+                Mirrored::App { touch: false } => mirror.hand = None,
             }
             let act = self.mirror_act(mirror.pane, [frame.get_width(), frame.get_height()]);
             if seq != mirror.seq {
@@ -189,11 +324,31 @@ impl Workspace {
         match shown {
             Mirrored::Page => self.web.seen(pane, had),
             // One held from before the user was in the app is `old`, until the stream sends another.
-            Mirrored::App => {
+            Mirrored::App { .. } => {
                 let app = self.hosted.get(&pane).filter(|app| !app.unstopped && !app.latest.old.load(Relaxed))?;
                 app.numbered().map(|(frame, number)| (frame, (number, false)))
             }
         }
+    }
+
+    /// After every step: a touch on its way to an app goes no further once the user is in its pane, the
+    /// device may no longer touch it, or its window changed.
+    pub(crate) fn gate_hands(&mut self) {
+        if self.mirrors.0.iter().all(|mirror| mirror.hand.is_none()) {
+            return;
+        }
+        let may = self.model.remote_app_touch(self.remote.grants());
+        for i in 0..self.mirrors.0.len() {
+            let pane = self.mirrors.0[i].pane;
+            let app = self.app_stands(pane).filter(|_| may && self.model.live != Some(pane));
+            self.mirrors.0[i].hand.take_if(|hand| Some(hand.app) != app);
+        }
+    }
+
+    fn app_stands(&self, pane: PaneId) -> Option<Stands> {
+        let app = self.hosted.get(&pane)?;
+        let shows = app.settled()?;
+        Some(Stands { pid: app.pid, id: app.window_id, size: shows.size.into(), crop: shows.crop })
     }
 
     fn mirror_touch(&self, pane: PaneId, touch: Touch) {
@@ -314,13 +469,9 @@ mod wire {
             self.waker.wake();
         }
 
-        pub(super) fn touched(&self) -> Vec<Touch> {
+        pub(super) fn touched(&self) -> Vec<(Instant, Touch)> {
             let touched = std::mem::take(&mut lock(&self.slot).touched);
-            touched
-                .into_iter()
-                .filter(|(at, touch)| at.elapsed() < LATE || *touch == Touch::Leave)
-                .map(|(_, touch)| touch)
-                .collect()
+            touched.into_iter().filter(|(at, touch)| at.elapsed() < LATE || *touch == Touch::Leave).collect()
         }
 
         pub(super) fn told(&self, told: String) {
@@ -680,5 +831,29 @@ mod wire {
             assert!(plain(json!({ "type": "offer" })).is_none());
             assert!(plain(json!([1])).is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A touch's part of the picture in the window's points, under its cut title bar.
+    #[test]
+    fn a_touch_in_the_window() {
+        let app = Stands { pid: 1, id: 2, size: [800., 400.], crop: 28. };
+        let at = [0.5, 0.25];
+        assert!(matches!(app.reach(Touch::Tap { at }), Some(Reach { at: [400., 128.], by: None })));
+        let pulled = app.reach(Touch::Scroll { at, by: [0., -0.5] });
+        assert!(matches!(pulled, Some(Reach { at: [400., 128.], by: Some([0., -200.]) })));
+        assert!(app.reach(Touch::Move { at }).is_none() && app.reach(Touch::Leave).is_none());
+    }
+
+    /// A slow scroll moves once it comes to a point, either way.
+    #[test]
+    fn a_slow_scroll() {
+        let mut rest = [0.; 2];
+        let went = [[0., 0.4], [0., 0.4], [0., 0.4], [0., -1.4]].map(|by| whole(&mut rest, by));
+        assert_eq!(went, [[0, 0], [0, 0], [0, 1], [0, -1]]);
     }
 }

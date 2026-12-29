@@ -84,6 +84,67 @@ fn acts(node: &Node) -> Option<Press> {
     }
 }
 
+/// What a device's tap on a window does (`tapped`).
+#[derive(Debug, PartialEq)]
+pub enum Tapped<'a> {
+    /// This control is pressed, at this path from the root.
+    Press(Vec<usize>, &'a Node),
+    /// A click goes there: a text field, a control that is off, no control, or two that overlap (which is
+    /// on top is not known).
+    Click,
+    /// Nothing: a control that opens a menu (on the user's screen, not in the device's picture), the
+    /// window's own buttons, off a sheet's controls, or a popover is open, which moves the picture.
+    Nothing,
+}
+
+/// What a tap at `at` (global) on the window `root`, read whole, does. The innermost control there counts.
+/// What a parent cuts off (a row scrolled out of its list) is not there; a parent with no size cuts nothing.
+/// A sheet covers its whole window.
+pub fn tapped(root: &Node, at: [f64; 2]) -> Tapped<'_> {
+    fn popover(node: &Node) -> bool {
+        node.role == "AXPopover" || node.children.iter().any(popover)
+    }
+    fn walk<'a>(node: &'a Node, at: [f64; 2], path: &mut Vec<usize>, there: &mut Vec<(Vec<usize>, &'a Node)>) {
+        let sized = node.frame.filter(|f| f.w > 0. && f.h > 0.);
+        if sized.is_some_and(|f| !f.contains(at[0], at[1])) {
+            return;
+        }
+        if sized.is_some() {
+            there.push((path.clone(), node));
+        }
+        for (i, child) in node.children.iter().enumerate() {
+            path.push(i);
+            walk(child, at, path, there);
+            path.pop();
+        }
+    }
+    let (mut from, mut path) = (root, vec![]);
+    // A sheet may have its own.
+    while let Some(i) = from.children.iter().rposition(|child| child.role == "AXSheet") {
+        path.push(i);
+        from = &from.children[i];
+    }
+    let sheet = !path.is_empty();
+    let mut there = Vec::new();
+    walk(from, at, &mut path, &mut there);
+    let kept = |node: &Node| {
+        ["AXPopUpButton", "AXMenuButton", "AXComboBox"].contains(&node.role.as_str())
+            || node.subrole.as_deref().is_some_and(|s| crate::agent_mode::WINDOW_BUTTONS.contains(&s))
+    };
+    if popover(root) || there.iter().any(|(_, node)| kept(node)) {
+        return Tapped::Nothing;
+    }
+    // One that is off may no longer say it takes a press.
+    there.retain(|(_, node)| acts(node).is_some() || node.enabled == Some(false));
+    let nested = there.windows(2).all(|two| two[1].0.starts_with(&two[0].0));
+    let off = there.iter().any(|(_, node)| node.enabled == Some(false));
+    match there.pop() {
+        Some((path, node)) if nested && !off && acts(node) == Some(Press::Press) => Tapped::Press(path, node),
+        _ if sheet => Tapped::Nothing,
+        _ => Tapped::Click,
+    }
+}
+
 /// The elements that get labels, nearest the pane's top left first, and how many could have:
 /// enabled, pressable or a text field, shown in the pane at least `MIN_SIDE` each way, and the
 /// innermost of nested ones (a button in a pressable row, not the row). Frames in ottospace
@@ -275,6 +336,55 @@ mod tests {
             content: Frame { x: 0., y: 0., w: 400., h: 300. },
             root: node("AXWindow", &["AXRaise"], [100., 50., 400., 300.], children),
         }
+    }
+
+    /// The innermost press; a click in a text field, on a control off, on two that overlap, or where one is
+    /// scrolled out of its list. Under a sheet, only the sheet's presses.
+    #[test]
+    fn a_tap() {
+        let row = |y, inside| node("AXRow", &["AXPress"], [100., y, 200., 40.], inside);
+        let field = node("AXTextField", &["AXConfirm", "AXPress"], [320., 60., 80., 20.], vec![]);
+        let off = Node { enabled: Some(false), ..node("AXButton", &[], [200., 210., 20., 20.], vec![]) };
+        let rows = vec![row(200., vec![button(110., 210.), off]), row(280., vec![])];
+        let list = node("AXScrollArea", &[], [100., 200., 200., 60.], rows);
+        let unsized_group = node("AXGroup", &[], [0., 0., 0., 0.], vec![button(320., 140.)]);
+        let close = Node { subrole: Some("AXCloseButton".into()), ..button(102., 52.) };
+        // One saying no press, over another button.
+        let menu = node("AXMenuButton", &["AXShowMenu"], [320., 300., 40., 20.], vec![]);
+        let mut inside = vec![list, field, unsized_group, button(400., 100.), button(405., 100.), close];
+        inside.extend([button(325., 300.), menu]);
+        let window = |inside| node("AXWindow", &["AXRaise"], [100., 50., 400., 300.], inside);
+        let root = window(inside.clone());
+        let at = |x, y| match tapped(&root, [x, y]) {
+            Tapped::Press(path, _) => Ok(path),
+            Tapped::Click => Err("click"),
+            Tapped::Nothing => Err("nothing"),
+        };
+        assert_eq!(at(115., 215.), Ok(vec![0, 0, 0]));
+        assert_eq!(at(250., 215.), Ok(vec![0, 0]), "the row");
+        assert_eq!(at(325., 145.), Ok(vec![2, 0]), "in a group with no size");
+        assert_eq!(at(150., 290.), Err("click"), "scrolled out of its list");
+        assert_eq!(at(325., 65.), Err("click"), "a text field");
+        assert_eq!(at(205., 215.), Err("click"), "off, in a row that is not");
+        assert_eq!(at(408., 105.), Err("click"), "two overlap");
+        assert_eq!(at(480., 340.), Err("click"), "no control");
+        assert_eq!(at(105., 55.), Err("nothing"), "the close button");
+        assert_eq!(at(330., 305.), Err("nothing"), "a menu, another button there too");
+        let sheet =
+            window(vec![button(110., 210.), node("AXSheet", &[], [100., 190., 300., 100.], vec![button(300., 250.)])]);
+        assert_eq!(tapped(&sheet, [115., 215.]), Tapped::Nothing, "behind a sheet");
+        assert!(matches!(tapped(&sheet, [305., 255.]), Tapped::Press(path, _) if path == [1, 0]));
+        let mut two = sheet;
+        two.children[1].children.push(node("AXSheet", &[], [150., 200., 100., 50.], vec![button(160., 210.)]));
+        assert_eq!(tapped(&two, [305., 255.]), Tapped::Nothing, "behind a sheet's own sheet");
+        assert!(matches!(tapped(&two, [165., 215.]), Tapped::Press(path, _) if path == [1, 1, 0]));
+        let group =
+            Node { enabled: Some(false), ..node("AXGroup", &[], [110., 210., 90., 40.], vec![button(110., 210.)]) };
+        assert_eq!(tapped(&window(vec![group]), [115., 215.]), Tapped::Click, "in a group that is off");
+        let combo = node("AXComboBox", &["AXConfirm"], [110., 210., 90., 20.], vec![button(180., 210.)]);
+        assert_eq!(tapped(&window(vec![combo]), [185., 215.]), Tapped::Nothing, "a combo box's arrow");
+        inside[3].children.push(node("AXPopover", &[], [420., 100., 50., 50.], vec![]));
+        assert_eq!(tapped(&window(inside), [115., 215.]), Tapped::Nothing, "a popover is open");
     }
 
     fn paths(targets: &[Target]) -> Vec<Vec<usize>> {

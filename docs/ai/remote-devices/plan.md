@@ -655,7 +655,12 @@ off; WireGuard carries everything, and only the owner's tailnet devices reach th
   pane, either setting, or the network it goes out on leaving `remote.interfaces`.
 - An app pane's window leaves this Mac the same way under a flag of its own, `app_mirror`: it may be any app the
   user put in the task. The picture is the pane's own stream (`Hosted`), so nothing more is captured; that stops while
-  the user is in the app, and the device is told so. A window macOS does not draw (minimised) shows its last picture. Nothing comes back to the app.
+  the user is in the app, and the device is told so. A window macOS does not draw (minimised) shows its last picture. Nothing comes back to the app, unless
+  `app_touch` is on too: then the device's taps and scrolling do, to that window behind as it stands
+  (`ottospace-mac/src/app_touch.rs`), none while the user is in the app, and no keys. No tap opens a menu (it would be on the
+  Mac's screen, not in the picture), and none goes while a popover is open (it moves the picture) or to a
+  window too large to read. A tap may do
+  anything a click there would.
 - A web tab's page on this Mac (`http://localhost:5173/`) leaves it on `POST tasks/<id>/pages/<pane>`
   (`control`: a page may run code, as a terminal does). It is served on a port of its own, on the
   address the device reached, unencrypted; each request needs the page's key, a cookie its first
@@ -827,7 +832,7 @@ GET tasks/1/workspace
   {"shown":2,"tabs":[{"id":2,"kind":"conversation","title":"fix the login","task":1}]},
   {"shown":3,"tabs":[{"id":3,"kind":"terminal","title":"~/src/app","screen":{...}},
                      {"id":4,"kind":"web","title":"example.com","url":"https://example.com/a"}]},
-  {"shown":5,"tabs":[{"id":5,"kind":"app","title":"Notes","size":[900,500]}]}],
+  {"shown":5,"tabs":[{"id":5,"kind":"app","title":"Notes","size":[900,500],"touch":true}]}],
  "seq":4,"epoch":"..."}
 
 GET terminals/3   (and a workspace tab's "screen", without "pane")
