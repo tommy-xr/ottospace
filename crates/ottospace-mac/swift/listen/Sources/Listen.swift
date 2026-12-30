@@ -61,9 +61,8 @@ private func chosen(_ name: String?) async -> Locale? {
 /// even with it on disk, and installs it for no one. Idempotent (false: reserved already); it
 /// throws past the system's most per app (`maximumReservedLocales`, 5).
 @available(macOS 26, *)
-@discardableResult
-private func reserve(_ locale: Locale) async throws -> Bool {
-    try await AssetInventory.reserve(locale: locale)
+private func reserve(_ locale: Locale) async throws {
+    _ = try await AssetInventory.reserve(locale: locale)
 }
 
 /// XPC's "connection invalid" (seen with `anonymous connection failed to decode send port`).
@@ -102,41 +101,26 @@ public func ottospace_listen_ports() -> Int32 {
 /// 0: no recogniser here (below macOS 26, or built without its SDK). 1: supported, its model not
 /// installed. 2: installed. 3: being downloaded. 4: this locale is not supported. 5: macOS 26, but
 /// this Mac cannot run the transcriber (`isAvailable` false: a virtual machine, for one).
-/// `reserved` (`len` bytes, may be null) gets how the reservation went, for the event log: `new`,
-/// `held` (reserved already), or the error's domain and code (`NSCocoaErrorDomain 4099`).
 @_cdecl("ottospace_listen_status")
-public func ottospace_listen_status(
-    _ locale: UnsafePointer<CChar>?, _ reserved: UnsafeMutablePointer<CChar>?, _ len: Int
-) -> Int32 {
+public func ottospace_listen_status(_ locale: UnsafePointer<CChar>?) -> Int32 {
     #if OTTOSPACE_SPEECH_SDK
     if #available(macOS 26, *) {
         let name = named(locale)
-        let (code, how): (Int32, String) = blocking {
-            guard SpeechTranscriber.isAvailable else { return (5, "") }
-            guard let locale = await chosen(name) else { return (4, "") }
+        return blocking {
+            guard SpeechTranscriber.isAvailable else { return 5 }
+            guard let locale = await chosen(name) else { return 4 }
             // Unreserved, a model on disk reads `supported`: a test run, which downloads none, would stop here.
-            let how: String
-            do {
-                how = try await reserve(locale) ? "new" : "held"
-            } catch {
-                let error = error as NSError
-                how = "\(error.domain) \(error.code)"
-            }
+            try? await reserve(locale)
             let module = SpeechTranscriber(locale: locale, preset: .timeIndexedProgressiveTranscription)
             switch await AssetInventory.status(forModules: [module]) {
-            case .installed: return (2, how)
-            case .downloading: return (3, how)
-            case .supported: return (1, how)
-            default: return (4, how)
+            case .installed: return 2
+            case .downloading: return 3
+            case .supported: return 1
+            default: return 4
             }
         }
-        if let reserved, len > 0 {
-            _ = how.withCString { strlcpy(reserved, $0, len) }
-        }
-        return code
     }
     #endif
-    if let reserved, len > 0 { reserved.pointee = 0 }
     return 0
 }
 
