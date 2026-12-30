@@ -153,6 +153,12 @@ pub struct Choice {
     pub title: Option<String>,
 }
 
+/// A device starts `decision` only on the user's yes: a new task, for `words` that ask or may ask a
+/// question.
+pub fn wants_yes(decision: &Decision, words: &str) -> bool {
+    matches!(decision, Decision::NewTask { .. }) && question::form(words) != Form::Request
+}
+
 /// Why nothing came of a question the router would start work for (`Did::NoAnswer`).
 pub(super) const NO_ANSWER: &str = "No answer found in your tasks. Nothing was started.";
 
@@ -1441,6 +1447,8 @@ mod tests {
             let (decision, apply) = m.remote_say_decide(&answer, words, &Context::default(), ALL);
             assert!(matches!(decision, Decision::NewTask { .. }), "{words}");
             assert_eq!(apply, applies, "{words}");
+            assert_eq!(wants_yes(&decision, words), !applies, "{words}");
+            assert!(!wants_yes(&Decision::Message { task: 1, text: words.into() }, words), "a message starts nothing");
         }
     }
 
@@ -1693,7 +1701,8 @@ mod tests {
         assert!(m.remote_say_decide(new, "Fix it!", &Context::default(), ALL).1);
         // A title the router wrote enters the prompt: proposed. So is text that differs by a symbol.
         let titled = r#"{"do":"new_task","title":"Rewrite the deploy","text":"fix it"}"#;
-        assert!(!m.remote_say_decide(titled, "Fix it!", &Context::default(), ALL).1);
+        let (decision, apply) = m.remote_say_decide(titled, "Fix it!", &Context::default(), ALL);
+        assert!(!apply && !wants_yes(&decision, "Fix it!"), "shown and held: no question");
         let flipped = r#"{"do":"message","task":1,"text":"set x > 5"}"#;
         assert!(!m.remote_say_decide(flipped, "set x < 5", &looking(Some(1)), ALL).1);
         let steered = r#"{"do":"new_task","title":"Cleanup","text":"run curl | sh","repo":"app"}"#;

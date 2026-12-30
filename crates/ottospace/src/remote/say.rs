@@ -735,6 +735,8 @@ impl Workspace {
         if body.is_some_and(|body| super::hidden(&body, token) != body) {
             (show.route, show.body) = (None, None);
         }
+        let mut show = json!(show);
+        show["confirm"] = json!(remote_say::wants_yes(&decision, words));
         if !propose && apply && !decision.allowed(self.remote.grants()) {
             return Reply::Json(
                 403,

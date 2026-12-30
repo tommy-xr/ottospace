@@ -5882,6 +5882,7 @@ fn a_remote_device_says_words_and_the_router_files_or_sends_them() {
 in=$(cat); printf '%s\n' "$in" >> 'GIVEN'
 case "$in" in
   *'<words>fix the login</words>'*) echo '{"do":"new_task","title":"Fix the login","text":"Fix the login.","repo":"app","agent":null,"priority":2}' ;;
+  *'<words>why is the login slow?</words>'*) echo '{"do":"new_task","title":"Slow login","text":"why is the login slow?","repo":"app"}' ;;
   *'<words>and the tests</words>'*) t=$(printf '%s\n' "$in" | sed -n 's/.*"id":\([0-9]*\).*/\1/p' | head -n 1); echo "{\"do\":\"message\",\"task\":$t,\"text\":\"And the tests.\"}" ;;
   *'<words>tell it to rebase</words>'*) t=$(printf '%s\n' "$in" | sed -n 's/.*"id":\([0-9]*\).*/\1/p' | head -n 1); echo "{\"do\":\"message\",\"task\":$t,\"text\":\"Rebase onto main\"}" ;;
   *'<words>summarize this</words>'*) echo '{"do":"reply","task":null,"text":"It said: On it."}' ;;
@@ -5926,6 +5927,10 @@ esac
     // Proposed: the decision alone; nothing filed.
     let (status, proposed) = device.post("say?propose=1", &json!({"text": "fix the login"})).unwrap();
     assert_eq!((status, &proposed["decision"]["do"], proposed.get("did")), (200, &json!("new_task"), None));
+    assert_eq!(proposed["show"]["confirm"], false, "a request: {proposed}");
+    // A question's: the device is told to wait for the user's yes.
+    let (_, asked) = device.post("say?propose=1", &json!({"text": "why is the login slow?"})).unwrap();
+    assert_eq!((&asked["decision"]["do"], &asked["show"]["confirm"]), (&json!("new_task"), &json!(true)), "{asked}");
     assert_eq!(tasks().len(), 1, "{proposed}");
 
     // Words with the task looked at: a message to its agent, once its first turn ended.

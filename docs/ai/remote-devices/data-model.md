@@ -435,7 +435,7 @@ The decision, by `do`:
 sentence's punctuation aside; then sent exactly as said): a message to `context.task`, or a new
 task whose title (and project, if any) is of their words too; a snooze of `context.task` their words ask for (`snooze`, `later`, `remind`, `postpone`, `put … off`; no `don't`, `not`), for the one length they say (`an hour`, `30 minutes`). Words
 the router wrote, and a message to any other task, are a proposal: `did: "none"`, for the device
-to show, hold, and send by `show.route`. The router reads titles and the looked-at conversation,
+to show, hold (or, with `show.confirm`, ask the user), and send by `show.route`. The router reads titles and the looked-at conversation,
 which can steer it: what it wrote is never sent unseen.
 
 The reply:
@@ -458,6 +458,7 @@ The reply:
 | `title` | string or null | That task's title (only with `read`); a new task's |
 | `text` | string | The words that go, the reply, or why nothing is done |
 | `choices` | array, `ask` alone | Each task it may mean: `task`, `title` (only with `read`) |
+| `confirm` | bool | A new task for words that ask, or may ask, a question: the device starts it only on the user's yes, never after a hold |
 | `route`, `body` | string, object, or null | `POST` `body` to `route` to carry it out, as the device's own request; null: nothing to carry out, or the words hold a pass (hidden here: say them looking at the task) |
 
 `403` before anything is heard or routed: the device has neither `answer` nor `start` (with
