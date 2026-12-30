@@ -239,31 +239,6 @@ pub const PARAKEET: [File; 20] = [
     },
 ];
 
-/// What hears a remote device's clip.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ClipEar {
-    Apple,
-    Whisper(Model),
-    Parakeet,
-}
-
-/// The engine `engine` chooses for a remote device's clip, only when its model is in already
-/// (`whisper_in`, `parakeet_in`); else Apple's. A clip never downloads one.
-pub fn clip_ear(
-    speech: Option<&Speech>,
-    features: &Features,
-    whisper_in: impl Fn(Model) -> bool,
-    parakeet_in: impl FnOnce() -> bool,
-) -> ClipEar {
-    match engine(speech, features) {
-        Engine::Whisper => {
-            whisper_model(speech).ok().filter(|model| whisper_in(*model)).map_or(ClipEar::Apple, ClipEar::Whisper)
-        }
-        Engine::Parakeet if parakeet_in() => ClipEar::Parakeet,
-        _ => ClipEar::Apple,
-    }
-}
-
 /// The Whisper model the settings name, or the default.
 pub fn whisper_model(speech: Option<&Speech>) -> Result<Model, String> {
     let name = speech.and_then(|speech| speech.whisper_model.as_deref()).unwrap_or(DEFAULT_MODEL);
@@ -276,33 +251,6 @@ pub fn whisper_model(speech: Option<&Speech>) -> Result<Model, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_clip_is_whispers_only_when_chosen_and_its_model_is_here() {
-        let on = Features::all();
-        let whisper = asks(Engine::Whisper);
-        let model = whisper_model(None).unwrap();
-        assert_eq!(clip_ear(Some(&whisper), &on, |_| true, || true), ClipEar::Whisper(model));
-        assert_eq!(clip_ear(Some(&whisper), &on, |_| false, || true), ClipEar::Apple, "absent: Apple's");
-        assert_eq!(clip_ear(None, &on, |_| true, || true), ClipEar::Apple, "default: Apple's");
-        assert_eq!(
-            clip_ear(Some(&whisper), &on.with(Feature::Whisper, false), |_| true, || true),
-            ClipEar::Apple,
-            "flag off"
-        );
-        let unknown = Speech { engine: Some(Engine::Whisper), whisper_model: Some("nope".into()) };
-        assert_eq!(clip_ear(Some(&unknown), &on, |_| true, || true), ClipEar::Apple, "no such model");
-    }
-
-    #[test]
-    fn a_clip_is_parakeets_only_when_chosen_and_its_model_is_here() {
-        let on = Features::all();
-        let parakeet = asks(Engine::Parakeet);
-        assert_eq!(clip_ear(Some(&parakeet), &on, |_| true, || true), ClipEar::Parakeet);
-        assert_eq!(clip_ear(Some(&parakeet), &on, |_| true, || false), ClipEar::Apple, "absent: Apple's");
-        let no_whisper = on.with(Feature::Whisper, false);
-        assert_eq!(clip_ear(Some(&parakeet), &no_whisper, |_| false, || true), ClipEar::Parakeet, "not Whisper's flag");
-    }
 
     fn asks(engine: Engine) -> Speech {
         Speech { engine: Some(engine), whisper_model: None }

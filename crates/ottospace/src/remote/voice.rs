@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use ottospace_core::speech;
 use ottospace_mac::speech::{self as apple, Heard};
 use ottospace_remote::server::Transcribe;
 use ottospace_remote::wav;
@@ -46,15 +45,9 @@ pub(crate) fn heard(samples: &[i16], stop: &AtomicBool) -> Result<String, String
     // The settings as last read: a flag just turned may not count until the file is read again.
     let settings = crate::config::live();
     let features = crate::features::of(&settings);
-    let whisper_in = |model| crate::whisper::files(model).present();
-    // A build without Parakeet (before Swift 6.2) has a stub: Apple's then.
-    // Asked only when Parakeet is chosen: `parakeet::files` also clears an old encoder.
-    let parakeet_in = || ottospace_mac::parakeet::available() && crate::parakeet::files().present();
-    let ear = match speech::clip_ear(settings.speech.as_ref(), &features, whisper_in, parakeet_in) {
-        speech::ClipEar::Apple => Ear::Apple,
-        speech::ClipEar::Whisper(model) => Ear::Whisper(model),
-        speech::ClipEar::Parakeet => Ear::Parakeet,
-    };
+    // The chosen one only with its model in already, else Apple's: a clip downloads none.
+    let ear = Ear::chosen(&features).ok().filter(|ear| ear.files().is_none_or(|model| model.present()));
+    let ear = ear.unwrap_or(Ear::Apple);
     if ear == Ear::Apple {
         crate::dictate_live::model_in(stop, ear)?;
     }

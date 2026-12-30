@@ -16,8 +16,7 @@ use serde_json::{Value, json};
 pub(crate) fn main(args: &[String]) -> ! {
     let code = match args.first().map(String::as_str) {
         Some("status") => {
-            let (status, reserve) = speech::status_reserved(None);
-            say(&json!({ "status": format!("{status:?}"), "reserve": reserve }));
+            say(&json!({ "status": format!("{:?}", speech::status(None)) }));
             0
         }
         Some("install") => {
@@ -112,23 +111,16 @@ fn once(args: &[&str]) -> Result<Value, String> {
 
 /// Apple's model's status, read by a new process.
 pub(crate) fn status() -> Result<Status, String> {
-    status_reserved().map(|(status, _)| status)
-}
-
-/// `status`, and how the language's reservation went (`speech::status_reserved`).
-pub(crate) fn status_reserved() -> Result<(Status, Option<String>), String> {
     let reply = once(&["status"])?;
-    let reserve = reply["reserve"].as_str().map(str::to_string);
-    let status = match reply["status"].as_str() {
-        Some("Installed") => Status::Installed,
-        Some("NotInstalled") => Status::NotInstalled,
-        Some("Downloading") => Status::Downloading,
-        Some("Unsupported") => Status::Unsupported,
-        Some("Unavailable") => Status::Unavailable,
-        Some("Absent") => Status::Absent,
-        _ => return Err("the speech helper's status is unknown".into()),
-    };
-    Ok((status, reserve))
+    match reply["status"].as_str() {
+        Some("Installed") => Ok(Status::Installed),
+        Some("NotInstalled") => Ok(Status::NotInstalled),
+        Some("Downloading") => Ok(Status::Downloading),
+        Some("Unsupported") => Ok(Status::Unsupported),
+        Some("Unavailable") => Ok(Status::Unavailable),
+        Some("Absent") => Ok(Status::Absent),
+        _ => Err("the speech helper's status is unknown".into()),
+    }
 }
 
 /// Asks the system for Apple's model from a new process, and waits for it.
