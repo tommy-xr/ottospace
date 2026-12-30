@@ -615,7 +615,7 @@ custom headers.
   message to any other task, are a proposal (`did: "none"`): the reply's `show` says the action,
   the task and its title, the exact text, the request (`route`, `body`) that carries it out, and its
   `trust` (`send`, `arrange`, or null for words shown alone: the core's `Trust::of`, never the router's);
-  the device shows it, holds it (its own cancel window), and sends it itself. A `reply` is words
+  the device shows it, holds it (its own cancel window; with `confirm`, until the user's yes), and sends it itself. A `reply` is words
   to show (a summary), nothing done, for a device with `read`. A title with a tag in it is
   refused (the line's last tag would outrank the checked field). The reply's `text` passes the
   replies' gate, as the decision does. **Caps**: a device with neither `answer` nor `start` is `403` before its

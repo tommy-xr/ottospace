@@ -19,6 +19,8 @@ const WH: [&str; 8] = ["what", "when", "where", "who", "whose", "which", "why", 
 const BE: [&str; 5] = ["is", "are", "was", "were", "am"];
 const DOES: [&str; 4] = ["does", "did", "has", "had"];
 const MODALS: [&str; 6] = ["can", "could", "would", "will", "should", "shall"];
+/// What a guess at a cause starts with: "could it be that …".
+const GUESSED: [&str; 8] = ["a", "an", "the", "that", "because", "from", "my", "our"];
 /// Who a question or a wish is about.
 const SUBJECTS: [&str; 7] = ["i", "you", "we", "they", "he", "she", "it"];
 /// What a request says, after "and" or a comma.
@@ -195,6 +197,8 @@ fn one(said: &str, asks: bool) -> Option<Form> {
     } else if MODALS.contains(&first) {
         match (first, next) {
             _ if tells || ["say", "recommend"].contains(&at(2)) => Unsure,
+            // "Could it be the cache?", not "could it be darker?".
+            ("could", "it") if at(2) == "be" && GUESSED.contains(&at(3)) => Unsure,
             ("can" | "could" | "would" | "will", "you" | "we" | "u") | ("could", "it") => Request,
             _ => Unsure,
         }
@@ -382,6 +386,9 @@ mod tests {
             assert!(points_at_task(words), "{words}");
         }
         for words in [
+            "Could it be the cache?",
+            "could it be a race condition",
+            "Could it be because the token expired?",
             "split the pane right",
             "no one knows",
             "in the app, a new task",
