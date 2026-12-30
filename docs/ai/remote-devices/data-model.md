@@ -458,6 +458,7 @@ The reply:
 | `title` | string or null | That task's title (only with `read`); a new task's |
 | `text` | string | The words that go, the reply, or why nothing is done |
 | `choices` | array, `ask` alone | Each task it may mean: `task`, `title` (only with `read`) |
+| `confirm` | bool | A new task for words that ask, or may ask, a question: the device starts it only on the user's yes, never after a hold |
 | `route`, `body` | string, object, or null | `POST` `body` to `route` to carry it out, as the device's own request; null: nothing to carry out, or the words hold a pass (hidden here: say them looking at the task) |
 
 `403` before anything is heard or routed: the device has neither `answer` nor `start` (with
